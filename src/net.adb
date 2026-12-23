@@ -13,9 +13,10 @@ package body Net is
    use GNAT.Sockets;
    use Ada.Streams;
 
-   Magic : constant String := "ADARACE1";
+   Magic : constant String := "ADARACE2";
 
-   --  Lines of words: "ADARACE1 STATE x z ...", "ADARACE1 GO track laps", "ADARACE1 HELLO"
+   --  Lines of words: "ADARACE2 STATE x z ...", "ADARACE2 GO road laps minutes",
+   --  "ADARACE2 HELLO".  (1 named the road by its number in the folder.)
 
    function Img (F : Float) return String is
       S : constant String := Long_Float'Image (Long_Float (F));
@@ -79,14 +80,42 @@ package body Net is
          Good := False;
    end Decode;
 
+   function Encode_Go (Road : String; Laps, Minutes : Natural) return String is
+     (Magic & " GO " & Road & " " & Img (Laps) & " " & Img (Minutes));
+
+   procedure Decode_Go (Line : String; Race : out Race_Word; Good : out Boolean) is
+      St, En : Word_List;
+      N, Len : Natural;
+   begin
+      Race := (others => <>);
+      Words (Line, St, En, N);
+      Good := N = 5 and then Line (St (1) .. En (1)) = Magic and then Line (St (2) .. En (2)) = "GO";
+      if not Good then
+         return;
+      end if;
+      Len := En (3) - St (3) + 1;
+      if Len > Race.Road'Length then
+         Good := False;
+         return;
+      end if;
+      Race.Road (1 .. Len) := Line (St (3) .. En (3));
+      Race.Road_Len := Len;
+      Race.Laps := Natural'Value (Line (St (4) .. En (4)));
+      Race.Minutes := Natural'Value (Line (St (5) .. En (5)));
+      Good := Race.Laps in 1 .. 999 and then Race.Minutes <= 24 * 60;
+   exception
+      when others =>
+         Good := False;
+   end Decode_Go;
+
    --  What has been heard, between the receiving task and the rest
    protected Heard is
       procedure Put_State (S : Car_State);
-      procedure Put_Go (T, L : Natural);
+      procedure Put_Go (R : Race_Word);
       procedure Seen;
       procedure Get (S : out Car_State; Age : out Float; Have : out Boolean);
       function Recent return Boolean;
-      procedure Go (T, L : out Natural; Got : out Boolean);
+      procedure Go (R : out Race_Word; Got : out Boolean);
       function Count return Natural;
       procedure Clear;
    private
@@ -95,7 +124,7 @@ package body Net is
       At_Time : Ada.Calendar.Time := Ada.Calendar.Clock;
       Seen_At : Ada.Calendar.Time := Ada.Calendar.Clock;
       Any : Boolean := False;
-      Go_T, Go_L : Natural := 0;
+      Go_Race : Race_Word;
       Go_Got : Boolean := False;
       N : Natural := 0;
    end Heard;
@@ -107,10 +136,9 @@ package body Net is
          Have_State := True;
          At_Time := Ada.Calendar.Clock;
       end Put_State;
-      procedure Put_Go (T, L : Natural) is
+      procedure Put_Go (R : Race_Word) is
       begin
-         Go_T := T;
-         Go_L := L;
+         Go_Race := R;
          Go_Got := True;
       end Put_Go;
       procedure Seen is
@@ -131,10 +159,9 @@ package body Net is
       begin
          return Any and then Ada.Calendar.Clock - Seen_At < 2.0;
       end Recent;
-      procedure Go (T, L : out Natural; Got : out Boolean) is
+      procedure Go (R : out Race_Word; Got : out Boolean) is
       begin
-         T := Go_T;
-         L := Go_L;
+         R := Go_Race;
          Got := Go_Got;
       end Go;
       function Count return Natural is (N);
@@ -148,9 +175,8 @@ package body Net is
    end Heard;
 
    Sock : Socket_Type := No_Socket;
-   Peer_Addr : Sock_Addr_Type;
    Know_Peer : Boolean := False with Atomic;
-   Me : Role := Off;
+   Me : Role := Off with Atomic;
 
    protected Peer_Lock is
       procedure Set (A : Sock_Addr_Type);
@@ -168,7 +194,8 @@ package body Net is
    end Peer_Lock;
 
    task Listener is
-      entry Start;
+      entry Start;    --  a race: listen on Sock
+      entry Halt;     --  it is over (Me is Off): Sock is no longer used
    end Listener;
 
    task body Listener is
@@ -176,59 +203,66 @@ package body Net is
       Last : Stream_Element_Offset;
       From : Sock_Addr_Type;
    begin
-      select
-         accept Start;
-      or
-         terminate;
-      end select;
       loop
-         exit when Me = Off;
-         begin
-            Receive_Socket (Sock, Buffer, Last, From);
-            declare
-               Line : String (1 .. Natural (Last));
-               for Line'Address use Buffer'Address;
-               St, En : Word_List;
-               N : Natural;
+         select
+            accept Start;
+         or
+            terminate;
+         end select;
+         while Me /= Off loop
             begin
-               Words (Line, St, En, N);
-               if N >= 2 and then Line (St (1) .. En (1)) = Magic then
-                  Heard.Seen;
-                  --  The host learns who the guest is from what it sends
-                  if Me = Host then
-                     Peer_Lock.Set (From);
-                     Know_Peer := True;
-                  end if;
-                  declare
-                     Kind : constant String := Line (St (2) .. En (2));
-                  begin
-                     if Kind = "STATE" then
-                        declare
-                           S : Car_State;
-                           Good : Boolean;
-                        begin
-                           Decode (Line, S, Good);
-                           if Good then
-                              Heard.Put_State (S);
-                           end if;
-                        end;
-                     elsif Kind = "GO" and then N = 4 then
-                        Heard.Put_Go (Natural'Value (Line (St (3) .. En (3))),
-                                      Natural'Value (Line (St (4) .. En (4))));
+               Receive_Socket (Sock, Buffer, Last, From);
+               declare
+                  Line : String (1 .. Natural (Last));
+                  for Line'Address use Buffer'Address;
+                  St, En : Word_List;
+                  N : Natural;
+               begin
+                  Words (Line, St, En, N);
+                  if N >= 2 and then Line (St (1) .. En (1)) = Magic then
+                     Heard.Seen;
+                     --  The host learns who the guest is from what it sends
+                     if Me = Host then
+                        Peer_Lock.Set (From);
+                        Know_Peer := True;
                      end if;
-                  end;
-               end if;
+                     declare
+                        Kind : constant String := Line (St (2) .. En (2));
+                     begin
+                        if Kind = "STATE" then
+                           declare
+                              S : Car_State;
+                              Good : Boolean;
+                           begin
+                              Decode (Line, S, Good);
+                              if Good then
+                                 Heard.Put_State (S);
+                              end if;
+                           end;
+                        elsif Kind = "GO" then
+                           declare
+                              R : Race_Word;
+                              Good : Boolean;
+                           begin
+                              Decode_Go (Line, R, Good);
+                              if Good then
+                                 Heard.Put_Go (R);
+                              end if;
+                           end;
+                        end if;
+                     end;
+                  end if;
+               end;
+            exception
+               when Socket_Error =>
+                  null;   --  the timeout: look again whether to stop
+               when others =>
+                  null;   --  a bad packet is no reason to stop listening
             end;
-         exception
-            when Socket_Error =>
-               null;   --  the timeout: look again whether to stop
-            when others =>
-               null;   --  a bad packet is no reason to stop listening
-         end;
+         end loop;
+         accept Halt;
       end loop;
    end Listener;
-
-   Started : Boolean := False;
 
    procedure Open (As : Role; Peer : String := ""; Port : Natural := Default_Port) is
    begin
@@ -246,21 +280,27 @@ package body Net is
          Know_Peer := True;
       end if;
       Me := As;
-      if not Started then
-         Started := True;
-         Listener.Start;
-      end if;
+      Listener.Start;
    exception
       when others =>
          Ada.Text_IO.Put_Line ("Network: cannot open " & (if Peer = "" then "the port" else Peer));
-         Me := Off;
+         if Sock /= No_Socket then
+            begin
+               Close_Socket (Sock);
+            exception
+               when others => null;
+            end;
+            Sock := No_Socket;
+         end if;
    end Open;
 
    procedure Close is
    begin
       if Me /= Off then
          Me := Off;
+         Listener.Halt;   --  (within the receive's timeout, 0.2 s)
          Close_Socket (Sock);
+         Sock := No_Socket;
       end if;
    exception
       when others => null;
@@ -285,9 +325,9 @@ package body Net is
       Send (Encode (S));
    end Send_State;
 
-   procedure Send_Go (Track, Laps : Natural) is
+   procedure Send_Go (Road : String; Laps, Minutes : Natural) is
    begin
-      Send (Magic & " GO " & Img (Track) & " " & Img (Laps));
+      Send (Encode_Go (Road, Laps, Minutes));
    end Send_Go;
 
    procedure Send_Hello is
@@ -297,10 +337,10 @@ package body Net is
 
    function Peer_Seen return Boolean is (Heard.Recent);
 
-   function Go_Received (Track, Laps : out Natural) return Boolean is
+   function Go_Received (Race : out Race_Word) return Boolean is
       Got : Boolean;
    begin
-      Heard.Go (Track, Laps, Got);
+      Heard.Go (Race, Got);
       return Got;
    end Go_Received;
 

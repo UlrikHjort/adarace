@@ -31,6 +31,7 @@ package body Track is
    type Point_Access is access Point_Array;
 
    type Road_Info is record
+      Key : Unbounded_String;
       Name : Unbounded_String;
       Stage : Boolean := False;
       City : Boolean := False;
@@ -47,6 +48,25 @@ package body Track is
    Read_Yet : Boolean := False;
 
    Current : Track_Id := 1;
+
+   --  "tracks/07-havnebyen.track" is "havnebyen"
+   function Key_Of (File : String) return String is
+      Base : String := Ada.Directories.Base_Name (File);
+      First : Positive := Base'First;
+   begin
+      for Ch of Base loop
+         if Ch in ' ' | '/' then
+            Ch := '_';   --  one word, in a message and in a file name
+         end if;
+      end loop;
+      while First < Base'Last and then Base (First) in '0' .. '9' loop
+         First := First + 1;
+      end loop;
+      if First > Base'First and then First < Base'Last and then Base (First) in '-' | '_' then
+         return Base (First + 1 .. Base'Last);
+      end if;
+      return Base;
+   end Key_Of;
 
    --  One road from its file; on a fault, Bad_Track with the line it was on
    procedure Read_Road (File : String; R : out Road_Info) is
@@ -225,6 +245,7 @@ package body Track is
       elsif Used < 4 then
          Fail ("a road needs at least four points");
       end if;
+      R.Key := To_Unbounded_String (Key_Of (File));
       R.Points := new Point_Array'(Point_Array (Buffer (1 .. Used)));
       R.Blocks := new Building_Array'(Block_Buffer (1 .. Block_Used));
    exception
@@ -285,6 +306,22 @@ package body Track is
       Need_Roads;
       return To_String (Roads (T).Name);
    end Name;
+
+   function Key (T : Track_Id) return String is
+   begin
+      Need_Roads;
+      return To_String (Roads (T).Key);
+   end Key;
+
+   function With_Key (K : String) return Natural is
+   begin
+      for T in 1 .. Track_Count loop
+         if To_String (Roads (T).Key) = K then
+            return T;
+         end if;
+      end loop;
+      return 0;
+   end With_Key;
 
    function Stage_Road (T : Track_Id) return Boolean is
    begin

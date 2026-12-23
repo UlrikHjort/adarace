@@ -154,7 +154,6 @@ package body Session is
         (if Ada.Environment_Variables.Exists ("HOME")
          then Ada.Environment_Variables.Value ("HOME") else ".");
       Dir : constant String := Home & "/.local/share/adarace";
-      Tr : constant String := Track.Loaded'Image;
       Ca : constant String := Vehicle.Car_Kind'Image (Config.Kind);
       --  A lap in the rain is not to be held against one in the sun
       Wx : constant String :=
@@ -162,8 +161,50 @@ package body Session is
       Se : constant String :=
         (if Config.Season = Winter then "_WINTER" else "");
    begin
-      return Dir & "/best_" & Tr (Tr'First + 1 .. Tr'Last) & "_" & Ca & Wx & Se & ".lap";
+      return Dir & "/best_" & Track.Key (Track.Loaded) & "_" & Ca & Wx & Se & ".lap";
    end Save_Name;
+
+   --  Records used to be kept by the circuit's number in the folder, which
+   --  another road could change: those found take the circuit's name, once
+   Adopted : Boolean := False;
+
+   procedure Adopt_Old_Records (Again : Boolean := False) is
+      use Ada.Directories;
+      Dir : constant String := Containing_Directory (Save_Name);
+      Search : Search_Type;
+      Item : Directory_Entry_Type;
+   begin
+      if Adopted and then not Again then
+         return;
+      end if;
+      Adopted := True;
+      if not Exists (Dir) then
+         return;
+      end if;
+      for T in 1 .. Track.Track_Count loop
+         declare
+            Num : constant String := T'Image;
+            Old : constant String := "best_" & Num (Num'First + 1 .. Num'Last) & "_";
+         begin
+            Start_Search (Search, Dir, Old & "*.lap", (Ordinary_File => True, others => False));
+            while More_Entries (Search) loop
+               Get_Next_Entry (Search, Item);
+               declare
+                  Name : constant String := Simple_Name (Item);
+                  To : constant String := Dir & "/best_" & Track.Key (T) & "_"
+                    & Name (Name'First + Old'Length .. Name'Last);
+               begin
+                  if not Exists (To) then
+                     Rename (Full_Name (Item), To);
+                  end if;
+               end;
+            end loop;
+            End_Search (Search);
+         end;
+      end loop;
+   exception
+      when others => null;   --  an old record left behind is no reason to stop
+   end Adopt_Old_Records;
 
    procedure Save_Best is
       use Ada.Streams.Stream_IO;
@@ -198,6 +239,7 @@ package body Session is
          Best_Delta := new Delta_Table;
          Cur_Delta := new Delta_Table;
       end if;
+      Adopt_Old_Records;
       if not Ada.Directories.Exists (N) then
          return;
       end if;
@@ -1024,6 +1066,10 @@ package body Session is
       Laps (I).Finished := R.Finished;
       Laps (I).Finish_Time := R.Finish_Time;
       Laps (I).On_Grid := R.On_Grid;
+      --  Against the clock: it had the lead and took the flag there
+      if R.Finished and then Config.Minutes > 0 then
+         Flag_Out := True;
+      end if;
    end Follow_Remote;
 
    procedure Step (Player : Vehicle.Inputs) is

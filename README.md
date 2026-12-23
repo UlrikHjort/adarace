@@ -198,9 +198,9 @@ The AI rides it too, round every circuit and stage.
 | | | Q / E (hold) | look left / right |
 | | | [ / ] | field of view |
 | Options | Start | Esc | pause; then F5 / Square (X) restarts, F10 / Circle (B) goes to the menu |
-| | F11 | fullscreen |
-| Triangle in pause | F2 | replay the last ten minutes: arrows go back and forward, up/down set the speed, space stops it, C changes camera |
-| | F9 | record a video with sound, F9 again stops (saved in `~/Videos/AdaRace`, needs ffmpeg) |
+| | | F11 | fullscreen |
+| Triangle in pause | Y in pause | F2 | replay the last ten minutes: arrows go back and forward, up/down set the speed, space stops it, C changes camera |
+| | | F9 | record a video with sound, F9 again stops (saved in `~/Videos/AdaRace`, needs ffmpeg) |
 
 In the menu the d-pad moves between rows and changes values, and X starts (A on a
 controller).
@@ -212,7 +212,8 @@ Choices are remembered in `~/.adaracerc`.
 
 ## Checks
 
-`make test` runs without a window or wheel: a parked car stays parked, standing
+`make test` runs without a window or wheel, in several parts at once on half the processors
+(`JOBS=1 make test`: one after the other): a parked car stays parked, standing
 start and braking figures are believable, the gearbox modes work, the steering
 pulls the right way, barriers hold, and the AI gets round every circuit.
 
@@ -307,7 +308,9 @@ laps; the other chooses *Online: join a race*, types the host's address (or its 
 to join* and presses DRIVE. Both start on the same lights. Each machine drives its own car and
 sends where it is thirty times a second (UDP port 41000); the other car is drawn there, carried
 on by its speed between messages. Each side draws the other in its own car's shape, and only
-two can race; it is meant for a home network, not the internet.
+two can race; it is meant for a home network, not the internet. The host's race length counts,
+endurance included. Both machines need the same version of the game and the host's road in
+their `tracks/` folder.
 
 ## Your own roads
 
@@ -338,6 +341,9 @@ It chains the track's one-way raceway pieces into the lap, takes the width from 
 the heights from SRTM (through the Open Topo Data service), and smooths them. Circuit names
 are trademarks, so give it one of your own, as the Hexenwald Ring has. `setting forest` grows
 woods along a circuit.
+
+Best laps are kept under the file's name without its number (`07-havnebyen.track` is
+`havnebyen`), so adding a road does not disturb the others, but renaming one starts it afresh.
 
 The points are in metres and join into a closed loop, so a stage has a road home after its
 finish. Banking is in degrees, positive when the right side is lower. Keep parts of the road

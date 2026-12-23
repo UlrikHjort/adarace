@@ -46,6 +46,13 @@ package Track is
    function Name (T : Track_Id) return String;
    function Stage_Road (T : Track_Id) return Boolean;
 
+   function Key (T : Track_Id) return String;
+   --  What a road is known by in saved files and to another machine: its
+   --  file's name without the number in front and the ending ("havnebyen"),
+   --  so that a road added to the folder does not change any other's
+   function With_Key (K : String) return Natural;
+   --  The road with that key, 0 if none
+
    Bad_Track : exception;
 
    procedure Check_File (File : String; Good : out Boolean; Why : out Positive);

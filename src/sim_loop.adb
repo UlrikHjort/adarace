@@ -410,7 +410,7 @@ package body Sim_Loop is
       end if;
       --  The host keeps giving the race and the start, for a guest still in its menu
       if Net.Current_Role = Net.Host and then Count mod 250 = 0 then
-         Net.Send_Go (Track.Loaded, Session.Config.Laps);
+         Net.Send_Go (Track.Key (Track.Loaded), Session.Config.Laps, Session.Config.Minutes);
       end if;
    end Network_Step;
 

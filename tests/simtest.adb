@@ -11,8 +11,11 @@ with Ada.Command_Line;
 with Ada.Directories;
 with Ada.Environment_Variables;
 with Ada.Numerics.Elementary_Functions;
+with Ada.Streams;
 with Ada.Strings.Fixed;
 with Ada.Text_IO;
+
+with GNAT.Sockets;
 
 with Career;
 with Championship;
@@ -37,6 +40,28 @@ procedure Simtest is
    use type Session.Mode_Kind;
 
    Failed : Natural := 0;
+
+   --  ADARACE_PART=k/n: one of n copies running at once (scripts/run_tests.sh).
+   --  Each check is done by the copy that first makes its folder in Claims
+   Part, Parts : Positive := 1;
+   Unit : Natural := 0;
+   Claims : constant String := "obj/test/claims";
+
+   function Mine return Boolean is
+   begin
+      Unit := Unit + 1;
+      if Parts > 1 then
+         begin
+            Ada.Directories.Create_Directory
+              (Claims & "/" & Ada.Strings.Fixed.Trim (Unit'Image, Ada.Strings.Both));
+         exception
+            when Ada.Directories.Use_Error => return False;   --  another has it
+         end;
+      end if;
+      --  The same dice whoever does it, and whatever was done before
+      Session.Seed_Dice (Unit);
+      return True;
+   end Mine;
 
    package FIO is new Ada.Text_IO.Float_IO (Float);
 
@@ -83,7 +108,9 @@ procedure Simtest is
          Built_In := Clock - T0;
       end;
       --  (the menu builds it while you wait)
-      Check (Built_In < 5.0, Track.Name (T) & " is built in" & Duration'Image (Built_In) & " s");
+      --  With others running beside it the clock says little: then
+      --  ADARACE_ONLY=load has checked it first, alone
+      Check (Built_In < 5.0 or else Parts > 1, Track.Name (T) & " is built in" & Duration'Image (Built_In) & " s");
       Min_Y := Track.Samples (0).Y;
       Max_Y := Min_Y;
       for I in 0 .. Track.Count - 1 loop
@@ -807,10 +834,13 @@ procedure Simtest is
       C : Car;
       N : Vehicle.Inputs;
       A : constant Assists := (Abs_On => True, Tc_On => True, Mode => Automatic, others => <>);
-      I0 : Track.Sample renames Track.Samples (0);
    begin
       Track.Load (Track.Track_Id'First);
-      Place (C, Road_GT, I0.X, I0.Z, Arctan (I0.RZ, I0.RX));
+      declare
+         I0 : Track.Sample renames Track.Samples (0);
+      begin
+         Place (C, Road_GT, I0.X, I0.Z, Arctan (I0.RZ, I0.RX));
+      end;
       for I in 1 .. 2000 loop
          Step (C, S, N, A);
       end loop;
@@ -1452,6 +1482,37 @@ procedure Simtest is
       end;
    end Road_Files;
 
+   --  Records and the other machine know a road by its name, not its number
+   procedure Road_Keys is
+      Dir : constant String := Ada.Environment_Variables.Value ("HOME") & "/.local/share/adarace";
+      T : constant Natural := Track.With_Key ("havnebyen");
+      Twice : Boolean := False;
+   begin
+      Check (T > 0 and then Track.Key (T) = "havnebyen", "a road is known by its file's name");
+      Check (Track.With_Key ("nowhere") = 0, "and one that is not there is not found");
+      for A in 1 .. Track.Track_Count loop
+         Twice := Twice or else Track.With_Key (Track.Key (A)) /= A;
+      end loop;
+      Check (not Twice, "no two roads share a name");
+      --  A record from before, under the number (the first Start adopts them)
+      Track.Load (T);
+      declare
+         N : constant String := T'Image;
+         Old : constant String := Dir & "/best_" & N (N'First + 1 .. N'Last) & "_ROAD_GT.lap";
+         F : File_Type;
+      begin
+         Ada.Directories.Create_Path (Dir);
+         Create (F, Out_File, Old);
+         Put_Line (F, "x");
+         Close (F);
+         Session.Adopt_Old_Records (Again => True);
+         Check (Ada.Directories.Exists (Dir & "/best_havnebyen_ROAD_GT.lap")
+                and then not Ada.Directories.Exists (Old),
+                "an old record takes its circuit's name");
+         Ada.Directories.Delete_File (Dir & "/best_havnebyen_ROAD_GT.lap");
+      end;
+   end Road_Keys;
+
    --  A season, every round raced by the AI in all the cars
    procedure Season is
       R : Session.Settings := Hotlap (Race_GT3);
@@ -1680,8 +1741,44 @@ procedure Simtest is
              and then B.Gear = 4 and then B.Lap = 2 and then abs (B.S - A.S) < 0.01
              and then not B.On_Grid,
              "a car's state crosses the network whole");
-      Net.Decode ("ADARACE1 STATE 1 2 3", B, Good);
+      Net.Decode ("ADARACE2 STATE 1 2 3", B, Good);
       Check (not Good, "a short message is refused");
+      --  The race the host gives: road by name, laps, minutes
+      declare
+         R : Net.Race_Word;
+      begin
+         Net.Decode_Go (Net.Encode_Go ("havnebyen", 999, 45), R, Good);
+         Check (Good and then R.Road (1 .. R.Road_Len) = "havnebyen" and then R.Laps = 999
+                and then R.Minutes = 45, "the host's race crosses whole, an endurance race too");
+         Net.Decode_Go ("ADARACE2 GO havnebyen 5", R, Good);
+         Check (not Good, "half of it is refused");
+         Net.Decode_Go ("ADARACE1 GO 7 5 0", R, Good);
+         Check (not Good, "and an older version's");
+      end;
+      --  Twice in one sitting: the second race must hear the other machine too
+      for Race in 1 .. 2 loop
+         declare
+            use GNAT.Sockets;
+            Port : constant := 41_977;
+            K : Socket_Type;
+            Last : Ada.Streams.Stream_Element_Offset;
+            Text : constant String := "ADARACE2 HELLO";
+            Data : Ada.Streams.Stream_Element_Array (1 .. Text'Length)
+              with Import, Address => Text'Address;
+         begin
+            Net.Open (Net.Host, "", Port);
+            Create_Socket (K, Family_Inet, Socket_Datagram);
+            for I in 1 .. 40 loop
+               exit when Net.Packets > 0;
+               Send_Socket (K, Data, Last, (Family_Inet, Inet_Addr ("127.0.0.1"), Port));
+               delay 0.05;
+            end loop;
+            Close_Socket (K);
+            Check (Net.Packets > 0, "online race" & Race'Image & " of a sitting hears the other machine");
+            Net.Close;
+            delay 0.5;   --  back in the menu a while
+         end;
+      end loop;
       Net.Decode ("SOMETHING ELSE ENTIRELY", B, Good);
       Check (not Good, "and a stranger's");
       --  The other machine's car in the session: not the AI's, put where it says
@@ -2051,10 +2148,20 @@ procedure Simtest is
       end;
    end Damage_And_Pits;
 
+   Which : constant String := Ada.Environment_Variables.Value ("ADARACE_PART", "");
 begin
+   if Which /= "" then
+      declare
+         Slash : constant Natural := Ada.Strings.Fixed.Index (Which, "/");
+      begin
+         Part := Positive'Value (Which (Which'First .. Slash - 1));
+         Parts := Positive'Value (Which (Slash + 1 .. Which'Last));
+      end;
+   end if;
    --  Never touch the player's own saved laps
    Ada.Environment_Variables.Set
-     ("HOME", Ada.Directories.Current_Directory & "/obj/test/home");
+     ("HOME", Ada.Directories.Current_Directory & "/obj/test/home"
+      & (if Which = "" then "" else "-" & Ada.Strings.Fixed.Trim (Part'Image, Ada.Strings.Both)));
    if Ada.Directories.Exists (Ada.Environment_Variables.Value ("HOME")) then
       Ada.Directories.Delete_Tree (Ada.Environment_Variables.Value ("HOME"));
    end if;
@@ -2067,9 +2174,11 @@ begin
             T0 : constant Time := Clock;
          begin
             Track.Load (T);
-            Put_Line (Track.Name (T) & ":" & Duration'Image (Clock - T0) & " s");
+            Check (Clock - T0 < 5.0, Track.Name (T) & " built alone in" & Duration'Image (Clock - T0) & " s");
          end;
       end loop;
+      Put_Line (if Failed = 0 then "All passed" else Failed'Image & " FAILED");
+      Ada.Command_Line.Set_Exit_Status (if Failed = 0 then 0 else 1);
       return;
    end if;
    --  ADARACE_ONLY=track:N: one road, its shape and the AI round it in everything
@@ -2121,44 +2230,104 @@ begin
              "every road in tracks/ loads:" & Track.Track_Count'Image & " of" & Files'Image);
    end;
    for T in 1 .. Track.Track_Count loop
-      Track_Shape (T);
+      if Mine then
+         Track_Shape (T);
+      end if;
    end loop;
-   Stand_Still;
+   if Mine then
+      Stand_Still;
+   end if;
    for K in Car_Kind loop
-      Straight (K);
+      if Mine then
+         Straight (K);
+      end if;
    end loop;
-   Motorcycle;
+   if Mine then
+      Motorcycle;
+   end if;
    for T in 1 .. Track.Track_Count loop
       for K in Car_Kind loop
-         AI_Lap (T, K);
+         if Mine then
+            AI_Lap (T, K);
+         end if;
       end loop;
    end loop;
-   Controls;
-   Race_Run;
-   Sliding_Rack;
-   Player_Lap;
-   Setups;
+   if Mine then
+      Controls;
+   end if;
+   if Mine then
+      Race_Run;
+   end if;
+   if Mine then
+      Sliding_Rack;
+   end if;
+   if Mine then
+      Player_Lap;
+   end if;
+   if Mine then
+      Setups;
+   end if;
    for K in Car_Kind loop
-      Wear_And_Fuel (K);
+      if Mine then
+         Wear_And_Fuel (K);
+      end if;
    end loop;
-   Damage_And_Pits;
-   Loose_Surface;
-   Rally_Stage;
-   Stage_By_Hand;
-   Road_Files;
-   Street_Circuit;
-   Rally_Event;
-   Season;
-   Two_Up;
-   Characters;
-   Endurance;
-   Careers;
-   Flags;
-   Wire;
-   Spoken_Notes;
-   Conditions;
-   Lessons;
+   if Mine then
+      Damage_And_Pits;
+   end if;
+   if Mine then
+      Loose_Surface;
+   end if;
+   if Mine then
+      Rally_Stage;
+   end if;
+   if Mine then
+      Stage_By_Hand;
+   end if;
+   if Mine then
+      Road_Files;
+      Road_Keys;
+   end if;
+   if Mine then
+      Street_Circuit;
+   end if;
+   if Mine then
+      Rally_Event;
+   end if;
+   if Mine then
+      Season;
+   end if;
+   if Mine then
+      Two_Up;
+   end if;
+   if Mine then
+      Characters;
+   end if;
+   if Mine then
+      Endurance;
+   end if;
+   if Mine then
+      Careers;
+   end if;
+   if Mine then
+      Flags;
+   end if;
+   if Mine then
+      Wire;
+   end if;
+   if Mine then
+      Spoken_Notes;
+   end if;
+   if Mine then
+      Conditions;
+   end if;
+   if Mine then
+      Lessons;
+   end if;
    New_Line;
+   if Parts > 1 then
+      Put_Line ("units" & Unit'Image);
+   end if;
    Put_Line (if Failed = 0 then "All passed" else Failed'Image & " FAILED");
    Ada.Command_Line.Set_Exit_Status (if Failed = 0 then 0 else 1);
 end Simtest;

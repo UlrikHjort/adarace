@@ -5,7 +5,7 @@
 --  Racing another machine on the home network: each drives its own car and
 --  sends where it is, thirty times a second, over UDP; the other car is drawn
 --  where its last word says, carried on by its speed.  The host chooses the
---  circuit and the laps and gives the start.
+--  circuit and the length and gives the start.
 
 package Net is
 
@@ -25,11 +25,12 @@ package Net is
    procedure Open (As : Role; Peer : String := ""; Port : Natural := Default_Port);
    --  Host: listen on Port.  Guest: Peer is the host's address
    procedure Close;
+   --  (and before the program ends)
 
    function Current_Role return Role;
 
    procedure Send_State (S : Car_State);
-   procedure Send_Go (Track, Laps : Natural);
+   procedure Send_Go (Road : String; Laps, Minutes : Natural);
    procedure Send_Hello;
    --  Guest: here I am (until the host gives the start)
    --  Host: the race, and the word to start (sent until the guest drives)
@@ -37,7 +38,13 @@ package Net is
    function Peer_Seen return Boolean;
    --  Something heard from the other machine in the last two seconds
 
-   function Go_Received (Track, Laps : out Natural) return Boolean;
+   type Race_Word is record
+      Road : String (1 .. 64) := (others => ' ');   --  Track.Key
+      Road_Len : Natural := 0;
+      Laps, Minutes : Natural := 0;   --  Minutes: against the clock, 0 not
+   end record;
+
+   function Go_Received (Race : out Race_Word) return Boolean;
    --  Guest: the host has said which race, and to start
 
    procedure Latest (S : out Car_State; Age : out Float; Have : out Boolean);
@@ -49,5 +56,7 @@ package Net is
    --  The wire format, for the tests
    function Encode (S : Car_State) return String;
    procedure Decode (Line : String; S : out Car_State; Good : out Boolean);
+   function Encode_Go (Road : String; Laps, Minutes : Natural) return String;
+   procedure Decode_Go (Line : String; Race : out Race_Word; Good : out Boolean);
 
 end Net;

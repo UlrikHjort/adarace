@@ -33,7 +33,7 @@ voice:
 
 test:
 	gprbuild -p -P simtest.gpr -j0
-	./bin/simtest
+	@scripts/run_tests.sh
 
 wheel:
 	gprbuild -p -P wheelprobe.gpr

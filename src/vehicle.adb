@@ -584,7 +584,8 @@ package body Vehicle is
                Over_F : constant Float := Brake_F / Float'Max (1.0, Room_F);
                Over_R : Float;
             begin
-               C.Abs_Active := Abs_Hold and then (Over_F > 1.0 or else Over_R > 1.0) and then Pedal > 0.0;
+               C.Abs_Active := Abs_Hold and then Pedal > 0.0
+                 and then (Over_F > 1.0 or else Brake_R > Room_R);
                --  Traction control: no more drive than the rear can take
                C.Tc_Active := A.Tc_On and then Drive > Room_R;
                if A.Tc_On then

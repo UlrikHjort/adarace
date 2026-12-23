@@ -162,6 +162,10 @@ package Session is
    function Save_Name return String;
    --  The file holding the best lap of this car at this circuit
 
+   procedure Adopt_Old_Records (Again : Boolean := False);
+   --  Records kept by a circuit's number (up to 0.1.0) take its name: once,
+   --  by the first Start
+
    function Ghost_At (Time_In_Lap : Float) return Ghost_Frame;
 
 end Session;

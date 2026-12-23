@@ -199,6 +199,8 @@ package body App is
       Item ("voice", (if Voice_On then 1 else 0));
       Item ("wear", Integer (Combo_Wear.Get_Active));
       Item ("damage", Integer (Combo_Damage.Get_Active));
+      --  (the circuit by its name too: its number may change)
+      Put_Line (F, "road " & Track.Key (Track.Track_Id (Integer (Combo_Track.Get_Active) + 1)));
       for C in Vehicle.Car_Kind loop
          for K in Knob loop
             Item ("su" & Character'Val (48 + Vehicle.Car_Kind'Pos (C)) & Character'Val (48 + K),
@@ -229,7 +231,15 @@ package body App is
                   exit;
                end if;
             end loop;
-            if Gap > 0 then
+            if Gap > 0 and then Line (Line'First .. Gap - 1) = "road" then
+               declare
+                  T : constant Natural := Track.With_Key (Line (Gap + 1 .. Line'Last));
+               begin
+                  if T > 0 then
+                     Combo_Track.Set_Active (Gint (T) - 1);
+                  end if;
+               end;
+            elsif Gap > 0 then
                declare
                   N : constant String := Line (Line'First .. Gap - 1);
                   V : constant Integer := Integer'Value (Line (Gap + 1 .. Line'Last));
@@ -365,7 +375,7 @@ package body App is
    Host_Entry : Gtk.GEntry.Gtk_Entry;
    Joining : Boolean := False;
    Join_Wait : Natural := 0;
-   Join_Track, Join_Laps : Natural := 0;
+   Join_Track, Join_Laps, Join_Minutes : Natural := 0;
 
    function Lesson_Chosen return School.Lesson_Id is
      (School.Lesson_Id (Integer (Combo_Lesson.Get_Active) + 1));
@@ -414,8 +424,6 @@ package body App is
          Championship.Begin_Season
            (Natural (Combo_Opp.Get_Active) + 2,
             Championship.Road_Array (Career.Roads (Career.Reached)));
-         Say ("Career: " & Career.Series (Career.Reached) & ", round 1 of"
-              & Career.Round_Count'Image & ", on the " & Vehicle.Name (Career.Kind (Career.Reached)), 5.0);
       elsif In_Season and then In_Menu then
          Championship.Begin_Season (Natural (Combo_Opp.Get_Active) + 2);
       elsif not In_Season then
@@ -437,16 +445,10 @@ package body App is
       S.Online := (Hosting or else Joining_Mode) and then not Track.Is_Stage;
       if S.Online then
          S.Mode := Session.Race;
-         S.Opponents := 1;
-         if Joining_Mode and then Join_Laps > 0 then
-            S.Laps := Join_Laps;
-         end if;
          Session.Online_Ready := False;
       end if;
       if S.Two_Players then
-         S.Mode := Session.Race;
-         --  (the second player counts as one of the cars)
-         S.Opponents := Natural'Max (1, S.Opponents);
+         S.Mode := Session.Race;   --  (the second player counts as one of the cars)
       end if;
       S.Kind := Chosen_Car;
       S.Opponents := Natural (Combo_Opp.Get_Active) + 1;
@@ -456,6 +458,14 @@ package body App is
       S.Minutes := (if Combo_Laps.Get_Active = 4 then 45 else 0);
       if Env ("ADARACE_MINUTES") /= "" then
          S.Minutes := Natural'Value (Env ("ADARACE_MINUTES"));
+      end if;
+      if S.Online then
+         S.Opponents := 1;
+         --  The host's race, whatever this menu says
+         if Joining_Mode and then Join_Laps > 0 then
+            S.Laps := Join_Laps;
+            S.Minutes := Join_Minutes;
+         end if;
       end if;
       S.Assist.Mode := Vehicle.Gearbox_Mode'Val (Integer (Combo_Gear.Get_Active));
       --  An H-shifter needs the wheel's lever, and a motorcycle's box is
@@ -519,7 +529,13 @@ package body App is
       Was_Out := Session.Lights_Out;
       Window.Grab_Focus;
       Area.Grab_Focus;
-      Say (Track.Name (Chosen_Track) & "  -  " & Vehicle.Name (S.Kind), 3.0);
+      Say ((if In_Season
+            then (if In_Career then "Career: " & Career.Series (Career.Reached) else "Championship")
+                 & ", round" & Championship.Round_Number'Image & " of"
+                 & Championship.Round_Total'Image & "  -  "
+            else "")
+           & Track.Name (Drive_Track) & "  -  " & Vehicle.Name (S.Kind),
+           (if In_Season then 5.0 else 3.0));
    end Begin_Drive;
 
    --  DRIVE in the menu: an online race goes by way of the network
@@ -1229,13 +1245,20 @@ package body App is
             Net.Send_Hello;
          end if;
          declare
-            T, L : Natural;
+            R : Net.Race_Word;
          begin
-            if Net.Go_Received (T, L) and then T in 1 .. Track.Track_Count then
+            if Net.Go_Received (R) then
                Joining := False;
-               Join_Track := T;
-               Join_Laps := L;
-               Begin_Drive;
+               Join_Track := Track.With_Key (R.Road (1 .. R.Road_Len));
+               if Join_Track = 0 then
+                  Net.Close;
+                  Status.Set_Text ("The host's road, " & R.Road (1 .. R.Road_Len)
+                                   & ", is not in this machine's tracks folder");
+               else
+                  Join_Laps := R.Laps;
+                  Join_Minutes := R.Minutes;
+                  Begin_Drive;
+               end if;
             end if;
          end;
       end if;
@@ -1712,6 +1735,7 @@ package body App is
       Gtk.Main.Main;
 
       Recorder.Stop;
+      Net.Close;
       Sim_Loop.Shutdown;
       Audio.Stop;
    end Run;
