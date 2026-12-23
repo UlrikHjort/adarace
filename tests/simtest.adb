@@ -20,13 +20,16 @@ with GNAT.Sockets;
 with Career;
 with Championship;
 with Codriver;
+with Controls;
 with Net;
 with Rally;
 with School;
+with Sections;
 with Session;
 with Telemetry;
 with Track;
 with Vehicle;
+with Wheel;
 
 procedure Simtest is
 
@@ -1513,6 +1516,231 @@ procedure Simtest is
       end;
    end Road_Keys;
 
+   --  The player's keys and buttons
+   procedure Chosen_Controls is
+      use Standard.Controls;
+      A : Action;
+      Found, Unique : Boolean := True;
+      type Saved is record
+         Name : String (1 .. 40);
+         Len : Natural;
+         V : Integer;
+      end record;
+      File : array (1 .. 60) of Saved;
+      N : Natural := 0;
+      procedure Item (Name : String; V : Integer) is
+      begin
+         N := N + 1;
+         File (N).Name (1 .. Name'Length) := Name;
+         File (N).Len := Name'Length;
+         File (N).V := V;
+      end Item;
+   begin
+      Defaults;
+      for X in Action loop
+         Find_Key (Key_Of (X), A, Found);
+         Unique := Unique and then Found and then A = X and then Key_Free (Key_Of (X));
+      end loop;
+      Check (Unique, "every action has a key of its own");
+      Find_Key (Character'Pos ('C'), A, Found);
+      Check (Found and then A = Camera, "with Caps Lock on, too");
+      Set_Key (Rewind, Character'Pos ('c'));
+      Check (Key_Of (Rewind) = Character'Pos ('c') and then Key_Of (Camera) = 16#FF08#,
+             "a key in use changes places");
+      Set_Key (Rewind, 16#FF1B#);
+      Check (Key_Of (Rewind) = Character'Pos ('c'), "Esc cannot be taken");
+      Set_Button (Ghost, Wheel.Triangle);
+      Find_Button (Wheel.Triangle, A, Found);
+      Check (Found and then A = Ghost and then Button_Name (Camera) = "-",
+             "a button in use too, leaving the other without");
+      Set_Button (Ghost, Wheel.Options);
+      Check (Has (Ghost, Wheel.Triangle), "the pause button cannot be taken");
+      Dead_Zone := 22;
+      --  Out to the file and back, in any order
+      Write (Item'Access);
+      Defaults;
+      for I in reverse 1 .. N loop
+         Read (File (I).Name (1 .. File (I).Len), File (I).V);
+      end loop;
+      Check (Key_Of (Rewind) = Character'Pos ('c') and then Key_Of (Camera) = 16#FF08#
+             and then Has (Ghost, Wheel.Triangle) and then Button_Name (Camera) = "-"
+             and then Has (Rewind, Wheel.Pad_Up) and then Dead_Zone = 22,
+             "the choices are kept between sittings");
+      Read ("dead_zone", 900);
+      Read ("key_REWIND", -5);
+      Read ("button_REWIND", 4000);
+      Read ("nonsense", 1);
+      Check (Dead_Zone = 30 and then Key_Of (Rewind) = Character'Pos ('c'),
+             "a spoilt file does no harm");
+      Defaults;
+   end Chosen_Controls;
+
+   --  Back in time: the car, the clock and the rivals as they were
+   procedure Going_Back is
+      N : Vehicle.Inputs;
+      Done : Boolean;
+
+      procedure Try (Mode : Session.Mode_Kind; T : Track.Track_Id; What : String) is
+         S : Session.Settings := Hotlap (Road_GT);
+         type Seen is record
+            Time, Lap_Time, S, Fuel, Rival : Float;
+         end record;
+         Then_Was : Seen;
+         function Now_Is return Seen is
+           ((Session.Time, Session.Laps (1).Lap_Time, Track.Samples (Session.Cars (1).Hint).S,
+             Session.Cars (1).Fuel, Track.Samples (Session.Cars (2).Hint).S));
+         Here : Seen;
+         Moved : Float;
+      begin
+         S.Mode := Mode;
+         S.Opponents := 3;
+         S.Assist.Fuel_Use := True;
+         Track.Load (T);
+         Session.Start (S);
+         Session.Force_AI := True;
+         Check (not Session.Can_Rewind, What & ": nothing to go back to at the start");
+         for I in 1 .. 30_000 loop
+            Session.Step (N);
+         end loop;
+         Then_Was := Now_Is;
+         for I in 1 .. 10_000 loop
+            Session.Step (N);
+         end loop;
+         Moved := Track.Samples (Session.Cars (1).Hint).S - Then_Was.S;
+         Session.Rewind (10.0, Done);
+         Here := Now_Is;
+         Check (Done and then abs (Here.Time - Then_Was.Time) < 0.51
+                and then abs (Here.Lap_Time - Then_Was.Lap_Time) < 0.51
+                and then abs (Here.S - Then_Was.S) < 40.0 and then abs Moved > 60.0
+                and then abs (Here.Fuel - Then_Was.Fuel) < 0.05,
+                What & ": ten seconds back, the clock and the fuel too");
+         Check (Mode /= Session.Race or else abs (Here.Rival - Then_Was.Rival) < 40.0,
+                What & ": and the rivals");
+         Check (Session.Laps (1).Invalid and then Session.Jumped, What & ": that lap does not count");
+         Session.Rewind (10.0, Done);
+         Check (Done and then abs (Session.Time - Here.Time + 10.0) < 0.6, What & ": and ten more");
+         Session.Rewind (500.0, Done);
+         Check (Done and then Session.Time < 13.0, What & ": never past what is kept");
+         Session.Force_AI := False;
+      end Try;
+      S : Session.Settings := Hotlap (Road_GT);
+      Best : Float;
+   begin
+      Try (Session.Hotlap, 1, "hot laps");
+      Try (Session.Race, 2, "a race");
+      Try (Session.Stage, Track.With_Key ("skovvej"), "a stage");
+      --  A stage finished after going back sets no record
+      S.Mode := Session.Stage;
+      Session.Start (S);
+      Session.Force_AI := True;
+      Best := Session.Laps (1).Best_Time;
+      for I in 1 .. 20_000 loop
+         Session.Step (N);
+      end loop;
+      Session.Rewind (5.0, Done);
+      for I in 1 .. 600_000 loop
+         Session.Step (N);
+         exit when Session.Laps (1).Finished;
+      end loop;
+      Check (Done and then Session.Laps (1).Finished and then Session.Laps (1).Best_Time = Best,
+             "a stage driven with a step back sets no record");
+      Check (not Session.Can_Rewind, "and there is no going back after the finish");
+      --  Not where it would be unfair
+      S.Mode := Session.Race;
+      S.Online := True;
+      Track.Load (1);
+      Session.Start (S);
+      Session.Online_Ready := True;
+      for I in 1 .. 10_000 loop
+         Session.Step (N);
+      end loop;
+      Check (not Session.Can_Rewind, "online nobody goes back");
+      Session.Force_AI := False;
+   end Going_Back;
+
+   --  A section over and over, from a flying start
+   procedure Practising is
+      N : Vehicle.Inputs;
+      Sum, Lap : Float := 0.0;
+
+      procedure Run (T : Track.Track_Id; K : Car_Kind; Section : Positive; Times : Positive) is
+         S : Session.Settings := Hotlap (K);
+         Runs : Natural := 0;
+         First : Float := 0.0;
+         Was : Boolean := False;
+      begin
+         S.Practice := Section;
+         if Track.Loaded /= T then
+            Track.Load (T);
+         end if;
+         Session.Start (S);
+         Session.Force_AI := True;
+         for I in 1 .. 400_000 loop
+            Session.Step (N);
+            if Was and then not Session.Practice.Running then
+               Runs := Runs + 1;
+               First := (if Runs = 1 then Session.Practice.Last else First);
+               exit when Runs = Times;
+            end if;
+            Was := Session.Practice.Running;
+         end loop;
+         Check (Runs = Times and then not Session.Practice.Last_Invalid
+                and then abs (Session.Practice.Last - First) < 2.0
+                and then Session.Practice.Best > 0.0,
+                Track.Name (T) & ", " & Name (K) & ", section" & Section'Image & ":" & Runs'Image
+                & " runs, " & Img (First) & " and " & Img (Session.Practice.Last) & " s");
+         Session.Force_AI := False;
+      end Run;
+   begin
+      for T in 1 .. Track.Track_Count loop
+         Track.Load (T);
+         if Track.Is_Stage then
+            Check (Sections.Count = 0, Track.Name (T) & " is a stage: no sections");
+         else
+            declare
+               Good : Boolean := Sections.From (1) = 0.0 and then Sections.Upto (Sections.Count) = Track.Length;
+            begin
+               for K in 1 .. Sections.Count loop
+                  Good := Good and then Sections.Upto (K) - Sections.From (K) > 400.0;
+               end loop;
+               Check (Good, Track.Name (T) & ":" & Sections.Count'Image & " sections, the last "
+                      & Sections.Label (Sections.Count));
+            end;
+         end if;
+      end loop;
+      Run (2, Sport_Bike, 2, 2);
+      Run (1, Race_GT3, 1, 2);
+      for K in 1 .. 3 loop
+         Track.Load (1);
+         Run (1, Road_GT, K, 2);
+         Sum := Sum + Session.Practice.Best;
+      end loop;
+      for I in 0 .. Track.Count - 1 loop
+         Lap := Lap + Track.Spacing / Track.Samples (I).Line_V;
+      end loop;
+      Check (abs (Sum - Lap) < 0.15 * Lap, "the sections add up to a lap: " & Img (Sum) & " s of " & Img (Lap));
+      Check (not Ada.Directories.Exists (Session.Save_Name), "practice sets no lap record");
+      --  The times are kept
+      declare
+         S : Session.Settings := Hotlap (Road_GT);
+         Best : constant Float := Session.Practice.Best;
+      begin
+         S.Practice := 3;
+         Session.Start (S);
+         Check (abs (Session.Practice.Best - Best) < 0.001, "a section's best is kept between sittings");
+         for I in 1 .. 3000 loop
+            Session.Step (N);
+         end loop;
+         Session.Reset_Player;
+         Check (not Session.Practice.Running and then Speed (Session.Cars (1)) > 10.0,
+                "back on the track means another run, rolling");
+         S.Practice := 99;
+         Session.Start (S);
+         Check (Session.Practice.Section = 0, "a section that is not there: whole laps");
+      end;
+      Run (Track.With_Key ("hexenwald"), Hyper_AWD, 12, 1);
+   end Practising;
+
    --  A season, every round raced by the AI in all the cars
    procedure Season is
       R : Session.Settings := Hotlap (Race_GT3);
@@ -2198,6 +2426,14 @@ begin
          end;
       end if;
    end;
+   --  ADARACE_ONLY=back: going back in time, and practising sections
+   if Ada.Environment_Variables.Value ("ADARACE_ONLY", "") = "back" then
+      Chosen_Controls;
+      Going_Back;
+      Practising;
+      Put_Line (if Failed = 0 then "All passed" else Failed'Image & " FAILED");
+      return;
+   end if;
    if Ada.Environment_Variables.Value ("ADARACE_ONLY", "") = "endurance" then
       Endurance;
       Put_Line (if Failed = 0 then "All passed" else Failed'Image & " FAILED");
@@ -2293,6 +2529,15 @@ begin
    end if;
    if Mine then
       Rally_Event;
+   end if;
+   if Mine then
+      Chosen_Controls;
+   end if;
+   if Mine then
+      Going_Back;
+   end if;
+   if Mine then
+      Practising;
    end if;
    if Mine then
       Season;

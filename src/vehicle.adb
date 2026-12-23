@@ -712,6 +712,27 @@ package body Vehicle is
       C.Rack := 0.0;
    end Bike_Step;
 
+   procedure Set_Rolling (C : in out Car; S : Spec; V : Float) is
+      Omega : constant Float := V / S.Radius;
+      G : Positive := 1;
+      function Rpm_In (Gear : Positive) return Float is
+        (Omega * S.Gears (Gear) * S.Final * 30.0 / 3.14159_265);
+   begin
+      while G < 6 and then Rpm_In (G) > 0.72 * S.Red_Line loop
+         G := G + 1;
+      end loop;
+      C.Vx := V;
+      for W in Wheel_Id loop
+         C.Wheels (W).Omega := Omega;
+      end loop;
+      C.Gear := G;
+      C.Shift_T := 0.0;
+      C.Shift_To := G;
+      C.Rpm := Float'Max (S.Idle, Rpm_In (G));
+      C.Omega_E := C.Rpm * 3.14159_265 / 30.0;
+      C.Clutch_Eng := 1.0;
+   end Set_Rolling;
+
    procedure Step (C : in out Car; S : Spec; I : Inputs; A : Assists) is
       Sin_H : constant Float := Sin (C.Heading);
       Cos_H : constant Float := Cos (C.Heading);

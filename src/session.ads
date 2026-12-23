@@ -6,6 +6,7 @@
 --  the start lights, the race order and the ghost of the best lap.  Pure
 --  simulation: runs the same under the real-time loop and in the tests.
 
+with Sections;
 with Vehicle;
 
 package Session is
@@ -33,6 +34,7 @@ package Session is
       No_Records : Boolean := False;   --  a lesson: nothing saved, no ghost
       Two_Players : Boolean := False;  --  car 2 is the second player's
       Online : Boolean := False;       --  car 2 is the other machine's
+      Practice : Natural := 0;         --  hot laps of one section only, 0: whole laps
    end record;
 
    type Sector_Array is array (0 .. 2) of Float;
@@ -113,6 +115,27 @@ package Session is
 
    procedure Reset_Player;
 
+   --  Practising a section: a flying start before it, over and over
+   type Practice_State is record
+      Section  : Natural := 0;        --  0: not practising
+      Of_All   : Natural := 0;
+      Running  : Boolean := False;    --  in the section, the clock going
+      Time, Last, Best : Float := 0.0;
+      Gain     : Float := 0.0;        --  the last run against the best before it
+      Invalid, Last_Invalid : Boolean := False;
+      Progress : Float := 0.0;        --  metres into it
+   end record;
+   Practice : Practice_State;
+
+   --  Back in time: everything on the circuit as it was some seconds ago.
+   --  The lap no longer counts.
+   procedure Rewind (Seconds : Float; Done : out Boolean);
+   function Can_Rewind return Boolean;
+
+   Jumped : Boolean := False;
+   --  The player's car has been put somewhere else at speed (a rewind, the
+   --  next run at a section): the real-time loop gives a moment to get ready
+
    function Time_Left return Float;
    --  An endurance race: seconds until the flag (0 when it is out, or no clock)
 
@@ -161,6 +184,10 @@ package Session is
 
    function Save_Name return String;
    --  The file holding the best lap of this car at this circuit
+
+   function Record_Time (Road : Positive; Kind : Vehicle.Car_Kind;
+                         Weather : Weather_Kind; Season : Season_Kind) return Float;
+   --  The best lap or stage saved, 0.0 if none
 
    procedure Adopt_Old_Records (Again : Boolean := False);
    --  Records kept by a circuit's number (up to 0.1.0) take its name: once,

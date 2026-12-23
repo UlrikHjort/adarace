@@ -40,6 +40,8 @@ with Gdk.Screen;
 
 with Audio;
 with Codriver;
+with Controls;
+with Controls_Panel;
 with Car_Model;
 with GL;
 with GL_Area;
@@ -48,11 +50,13 @@ with Hud_Layer;
 with Career;
 with Championship;
 with Rally;
+with Records_Panel;
 with Net;
 with Recorder;
 with Replay;
 with Renderer;
 with School;
+with Sections;
 with Scenery;
 with Session;
 with Sim_Loop;
@@ -77,7 +81,7 @@ package body App is
    Pause_Box : Gtk.Box.Gtk_Box;
    Status : Gtk.Label.Gtk_Label;
 
-   Combo_Track, Combo_Car, Combo_Mode, Combo_Opp, Combo_Laps, Combo_Gear,
+   Combo_Track, Combo_Section, Combo_Car, Combo_Mode, Combo_Opp, Combo_Laps, Combo_Gear,
    Combo_Abs, Combo_Tc, Combo_Time, Combo_Skill,
    Combo_Wear, Combo_Damage, Combo_Lesson, Combo_Aid, Combo_Weather, Combo_Season :
      Gtk.Combo_Box_Text.Gtk_Combo_Box_Text;
@@ -199,6 +203,7 @@ package body App is
       Item ("voice", (if Voice_On then 1 else 0));
       Item ("wear", Integer (Combo_Wear.Get_Active));
       Item ("damage", Integer (Combo_Damage.Get_Active));
+      Controls.Write (Item'Access);
       --  (the circuit by its name too: its number may change)
       Put_Line (F, "road " & Track.Key (Track.Track_Id (Integer (Combo_Track.Get_Active) + 1)));
       for C in Vehicle.Car_Kind loop
@@ -268,6 +273,8 @@ package body App is
                   elsif N'Length = 4 and then N (N'First .. N'First + 1) = "su" then
                      Tunes (Vehicle.Car_Kind'Val (Integer'Value (N (N'First + 2 .. N'First + 2))))
                        (Integer'Value (N (N'First + 3 .. N'First + 3))) := V;
+                  else
+                     Controls.Read (N, V);
                   end if;
                end;
             end if;
@@ -319,6 +326,24 @@ package body App is
       Options.Day := Renderer.Time_Of_Day'Val (Integer (Combo_Time.Get_Active));
    end Apply_Time;
 
+   --  The sections of the circuit behind the menu, to choose one to practise
+   Sections_Of : Natural := 0;
+
+   procedure List_Sections is
+   begin
+      if Sections_Of = Track.Loaded or else Track.Loaded /= Chosen_Track then
+         return;
+      end if;
+      Sections_Of := Track.Loaded;
+      Combo_Section.Remove_All;
+      Combo_Section.Append_Text
+        (if Sections.Count = 0 then "The whole stage" else "Whole laps");
+      for K in 1 .. Sections.Count loop
+         Combo_Section.Append_Text ("Section " & Sections.Label (K));
+      end loop;
+      Combo_Section.Set_Active (0);
+   end List_Sections;
+
    --  Everything for a track: the data, the meshes, the map
    procedure Show_Track (T : Track.Track_Id) is
    begin
@@ -337,6 +362,7 @@ package body App is
       Renderer.New_Track;
       Hud.Set_Track_Map;
       Shown_Track := T;
+      List_Sections;
    end Show_Track;
 
    procedure Start_Demo is
@@ -441,6 +467,12 @@ package body App is
       if In_Season then
          S.Mode := Session.Race;
       end if;
+      if Combo_Mode.Get_Active = 0 and then Drive_Track = Chosen_Track then
+         S.Practice := Integer'Max (0, Integer (Combo_Section.Get_Active));
+      end if;
+      if Env ("ADARACE_SECTION") /= "" then
+         S.Practice := Natural'Value (Env ("ADARACE_SECTION"));
+      end if;
       S.Two_Players := Two_Players and then not Track.Is_Stage;
       S.Online := (Hosting or else Joining_Mode) and then not Track.Is_Stage;
       if S.Online then
@@ -534,6 +566,8 @@ package body App is
                  & ", round" & Championship.Round_Number'Image & " of"
                  & Championship.Round_Total'Image & "  -  "
             else "")
+           & (if Session.Config.Practice > 0
+              then "Section " & Sections.Label (Session.Config.Practice) & "  -  " else "")
            & Track.Name (Drive_Track) & "  -  " & Vehicle.Name (S.Kind),
            (if In_Season then 5.0 else 3.0));
    end Begin_Drive;
@@ -653,6 +687,25 @@ package body App is
                when Trackside => "Trackside"), 1.0);
    end Next_Camera;
 
+   --  Back in time.  Not where others count on the result
+   Last_Rewind : Long_Float := -10.0;
+
+   procedure Go_Back is
+   begin
+      if Championship.Active or else Rally.Active then
+         Say ("No going back in a " & (if Rally.Active then "rally" else "championship"), 2.0);
+      elsif not Session.Can_Rewind then
+         Say ((if Session.Config.No_Records then "No going back in a lesson: F5 in pause tries again"
+               elsif Session.Config.Online or else Session.Config.Two_Players
+               then "No going back with two players"
+               else "Nothing to go back to"), 2.0);
+      elsif Sim_Loop.Now - Last_Rewind > 0.4 then
+         Last_Rewind := Sim_Loop.Now;
+         Sim_Loop.Rewind;
+         Say ("Ten seconds back. This one does not count.", 2.5);
+      end if;
+   end Go_Back;
+
    procedure Change_FFB (By : Float) is
    begin
       FFB_Scale.Set_Value (FFB_Scale.Get_Value + Gdouble (By));
@@ -663,6 +716,52 @@ package body App is
    ---------------------------------------------------------------------------
    --  Keys
    ---------------------------------------------------------------------------
+
+   --  What a key or a button was chosen to do, once each press
+   procedure Act (A : Controls.Action) is
+      use Controls;
+   begin
+      case A is
+         when Shift_Up => Sim_Loop.Request_Shift (True);
+         when Shift_Down => Sim_Loop.Request_Shift (False);
+         when Rewind => Go_Back;
+         when Reset => Sim_Loop.Reset_Car;
+         when Camera => Next_Camera;
+         when Look_Back => Toggle_Look_Back;
+         when Mirror => Options.Mirror := not Options.Mirror;
+         when Ghost => Options.Ghost := not Options.Ghost;
+         when Panels => Show_Panels := not Show_Panels;
+         when Driving_Line =>
+            Options.Guide := not Options.Guide;
+            Say ((if Options.Guide then "Driving line on" else "Driving line off"), 1.5);
+         when Voice =>
+            Voice_On := not Voice_On;
+            Say ((if Voice_On then "Co-driver speaks" else "Co-driver silent"), 1.5);
+         when Mark => Mark_Moment;
+         when others => null;
+      end case;
+   end Act;
+
+   --  Those that count for as long as they are held.  Whether it was one
+   function Hold_Key (A : Controls.Action; Down : Boolean) return Boolean is
+      use Controls;
+   begin
+      case A is
+         when Steer_Left => Keys.Left := Down;
+         when Steer_Right => Keys.Right := Down;
+         when Throttle => Keys.Throttle := Down;
+         when Brake => Keys.Brake := Down;
+         when Handbrake => Keys.Handbrake := Down;
+         when Reverse_Gear => Sim_Loop.Request_Reverse (Down);
+         when Look_Left => Options.Look := (if Down then -1.2 else 0.0);
+         when Look_Right => Options.Look := (if Down then 1.2 else 0.0);
+         when Look_Back => Options.Look := (if Down then Ada.Numerics.Pi * 0.97 else 0.0);
+         when others => return False;
+      end case;
+      return True;
+   end Hold_Key;
+
+   Back_Held : Boolean := False;   --  the rewind key, which repeats by itself
 
    function Key_Press (Self : access Gtk.Widget.Gtk_Widget_Record'Class;
                        Event : Gdk.Event.Gdk_Event_Key) return Boolean
@@ -679,6 +778,19 @@ package body App is
             Window.Unfullscreen;
          end if;
          return True;
+      end if;
+      if Controls_Panel.Is_Open then
+         if Controls_Panel.Waiting or else K = GDK_Escape then
+            Controls_Panel.Take_Key (Natural (K));
+            return True;
+         end if;
+         return False;
+      elsif Records_Panel.Is_Open then
+         if K = GDK_Escape then
+            Records_Panel.Close;
+            return True;
+         end if;
+         return False;
       end if;
       if In_Menu then
          if K = GDK_Return or else K = GDK_KP_Enter then
@@ -718,33 +830,27 @@ package body App is
          Sim_Loop.Set_Keys (Keys);
          return True;
       end if;
-      if K = GDK_Left then Keys.Left := True;
-      elsif K = GDK_Right then Keys.Right := True;
-      elsif K = GDK_Up then Keys.Throttle := True;
-      elsif K = GDK_Down then Keys.Brake := True;
-      elsif K = GDK_space then Keys.Handbrake := True;
-      elsif K = GDK_LC_a then Sim_Loop.Request_Shift (True);
-      elsif K = GDK_LC_z then Sim_Loop.Request_Shift (False);
-      elsif K = GDK_LC_x then Sim_Loop.Request_Reverse (True);
-      elsif K = GDK_Return then
+      declare
+         A : Controls.Action;
+         Found : Boolean;
+         use type Controls.Action;
+      begin
+         Controls.Find_Key (Natural (K), A, Found);
+         if Found then
+            if not Hold_Key (A, Down => True)
+              and then not (A = Controls.Rewind and then Back_Held)
+            then
+               Act (A);
+            end if;
+            Back_Held := Back_Held or else A = Controls.Rewind;
+            Sim_Loop.Set_Keys (Keys);
+            return True;
+         end if;
+      end;
+      if K = GDK_Return then
          Advance_Rally;
-      elsif K = GDK_LC_b then
-         Voice_On := not Voice_On;
-         Say ((if Voice_On then "Co-driver speaks" else "Co-driver silent"), 1.5);
       elsif K = GDK_F9 then
          Want_Record := True;
-      elsif K = GDK_LC_c then Next_Camera;
-      elsif K = GDK_LC_m then Mark_Moment;
-      elsif K = GDK_LC_l then
-         Options.Guide := not Options.Guide;
-         Say ((if Options.Guide then "Driving line on" else "Driving line off"), 1.5);
-      elsif K = GDK_LC_v then Options.Mirror := not Options.Mirror;
-      elsif K = GDK_LC_g then Options.Ghost := not Options.Ghost;
-      elsif K = GDK_LC_h then Show_Panels := not Show_Panels;
-      elsif K = GDK_LC_r then Sim_Loop.Reset_Car;
-      elsif K = GDK_LC_q then Options.Look := -1.2;
-      elsif K = GDK_LC_e then Options.Look := 1.2;
-      elsif K = GDK_LC_w then Options.Look := Ada.Numerics.Pi * 0.97;
       elsif K = GDK_plus or else K = GDK_KP_Add then Change_FFB (5.0);
       elsif K = GDK_minus or else K = GDK_KP_Subtract then Change_FFB (-5.0);
       elsif K = GDK_bracketright then Options.Fov := Float'Min (90.0, Options.Fov + 2.0);
@@ -774,24 +880,63 @@ package body App is
       elsif K = GDK_LC_a then Keys.Left_2 := False;
       elsif K = GDK_LC_d then Keys.Right_2 := False;
       end if;
-      if K = GDK_Left then Keys.Left := False;
-      elsif K = GDK_Right then Keys.Right := False;
-      elsif K = GDK_Up then Keys.Throttle := False;
-      elsif K = GDK_Down then Keys.Brake := False;
-      elsif K = GDK_space then Keys.Handbrake := False;
-      elsif K = GDK_LC_x then Sim_Loop.Request_Reverse (False);
-      elsif K = GDK_LC_q or else K = GDK_LC_e or else K = GDK_LC_w then Options.Look := 0.0;
-      else
-         return False;
-      end if;
+      declare
+         A : Controls.Action;
+         Found : Boolean;
+         use type Controls.Action;
+      begin
+         Controls.Find_Key (Natural (K), A, Found);
+         if Found and then A = Controls.Rewind then
+            Back_Held := False;
+         end if;
+         if not Found or else not Hold_Key (A, Down => False) then
+            return False;
+         end if;
+      end;
       Sim_Loop.Set_Keys (Keys);
       return True;
    end Key_Release;
 
+   --  The panels over the menu ------------------------------------------------
+
+   procedure Back_To_Menu is
+   begin
+      Save_Choices;
+      Menu.Show;
+      Setup_Box.Show;
+      Start_Button.Grab_Focus;
+   end Back_To_Menu;
+
+   procedure Open_Records is
+   begin
+      Menu.Hide;
+      Setup_Box.Hide;
+      Records_Panel.Open;
+   end Open_Records;
+
+   procedure Open_Controls is
+   begin
+      Menu.Hide;
+      Setup_Box.Hide;
+      Controls_Panel.Open;
+   end Open_Controls;
+
+   procedure Records_Clicked (Self : access Gtk.Button.Gtk_Button_Record'Class) is
+      pragma Unreferenced (Self);
+   begin
+      Open_Records;
+   end Records_Clicked;
+
+   procedure Controls_Clicked (Self : access Gtk.Button.Gtk_Button_Record'Class) is
+      pragma Unreferenced (Self);
+   begin
+      Open_Controls;
+   end Controls_Clicked;
+
    --  Wheel buttons -----------------------------------------------------------
 
    Menu_Row : Natural := 0;
-   Menu_Rows : constant := 16;
+   Menu_Rows : constant := 17;
 
    function Row_Combo (R : Natural) return Gtk.Combo_Box_Text.Gtk_Combo_Box_Text is
      (case R is
@@ -810,6 +955,7 @@ package body App is
          when 12 => Combo_Weather,
          when 13 => Combo_Season,
          when 14 => Combo_Lesson,
+         when 15 => Combo_Section,
          when others => Combo_Aid);
 
    procedure Wheel_Buttons is
@@ -817,7 +963,13 @@ package body App is
       B : Button;
    begin
       while Sim_Loop.Next_Button (B) loop
-         if In_Menu then
+         if Controls_Panel.Is_Open then
+            Controls_Panel.Take_Button (B);
+         elsif Records_Panel.Is_Open then
+            if B = Circle then
+               Records_Panel.Close;
+            end if;
+         elsif In_Menu then
             case B is
                when Pad_Up =>
                   Menu_Row := (Menu_Row + Menu_Rows - 1) mod Menu_Rows;
@@ -837,6 +989,7 @@ package body App is
                   end;
                when Cross | Enter =>
                   Begin_From_Menu;
+               when Triangle => Open_Records;
                when others => null;
             end case;
          elsif Replay.Active then
@@ -861,15 +1014,19 @@ package body App is
             case B is
                when Cross | Enter =>
                   Advance_Rally;
-               when Triangle => Next_Camera;
-               when Square => Sim_Loop.Reset_Car;
                when Wheel.Options => Toggle_Pause;
-               when Share => App.Options.Mirror := not App.Options.Mirror;
                when Plus | Dial_Right => Change_FFB (5.0);
                when Minus | Dial_Left => Change_FFB (-5.0);
-               when R3 => Toggle_Look_Back;
-               when Pad_Down => Mark_Moment;
-               when others => null;
+               when others =>
+                  declare
+                     A : Controls.Action;
+                     Found : Boolean;
+                  begin
+                     Controls.Find_Button (B, A, Found);
+                     if Found then
+                        Act (A);
+                     end if;
+                  end;
             end case;
          end if;
       end loop;
@@ -1176,6 +1333,9 @@ package body App is
    Self_Test : Boolean := False;
    Test_Tick : Natural := 0;
 
+   Test_Time : Float := 0.0;
+   Test_Could : Boolean := False;
+
    procedure Test_Step is
    begin
       Test_Tick := Test_Tick + 1;
@@ -1224,6 +1384,27 @@ package body App is
                Ada.Text_IO.Put_Line ("SELF TEST FAILED: a new camera still looks back");
             end if;
          when 900 => Sim_Loop.Reset_Car;
+         when 940 =>
+            Test_Time := Session.Time;
+            Test_Could := Session.Can_Rewind;   --  (not on a stage under its lights)
+            Act (Controls.Rewind);
+         when 960 =>
+            if Test_Could /= (Session.Time < Test_Time - 1.0)
+              or else Test_Could /= Session.Laps (1).Invalid
+            then
+               Ada.Text_IO.Put_Line ("SELF TEST FAILED: going back in time");
+            end if;
+         when 970 =>
+            To_Menu;
+            Open_Records;
+         when 975 =>
+            Records_Panel.Close;
+            Open_Controls;
+         when 980 =>
+            Controls_Panel.Close;
+            if Records_Panel.Is_Open or else Controls_Panel.Is_Open or else not Menu.Get_Visible then
+               Ada.Text_IO.Put_Line ("SELF TEST FAILED: the panels do not close");
+            end if;
          when 1000 =>
             Ada.Text_IO.Put_Line ("self test done on " & Track.Name (Track.Loaded));
             Gtk.Main.Main_Quit;
@@ -1355,7 +1536,7 @@ package body App is
    ---------------------------------------------------------------------------
 
    Css : constant String :=
-     "#menu { background: rgba(10,12,16,0.86); border-radius: 12px; padding: 26px; "
+     "#menu { background: rgba(10,12,16,0.86); border-radius: 12px; padding: 16px 26px; "
      & "         color: #e8e8ea; min-width: 430px; }"
      & "#title { font-size: 40px; font-weight: 800; color: #ffffff; letter-spacing: 2px; }"
      & "#sub { font-size: 14px; color: #ff5a3c; font-weight: 700; letter-spacing: 3px; }"
@@ -1423,7 +1604,7 @@ package body App is
          Add_Row (Text, C);
       end Make;
    begin
-      Gtk.Box.Gtk_New_Vbox (Menu, False, 10);
+      Gtk.Box.Gtk_New_Vbox (Menu, False, 4);
       Menu.Set_Name ("menu");
       Menu.Set_Halign (Gtk.Widget.Align_Start);
       Menu.Set_Valign (Gtk.Widget.Align_Center);
@@ -1450,6 +1631,9 @@ package body App is
       end loop;
       Combo_Track.Set_Active (0);
       Add_Row ("Circuit", Combo_Track);
+
+      Gtk_New (Combo_Section);
+      Add_Row ("Hot laps of", Combo_Section);
 
       Gtk_New (Combo_Car);
       for K in Vehicle.Car_Kind loop
@@ -1502,7 +1686,7 @@ package body App is
       Gtk.Button.Gtk_New (Start_Button, "DRIVE");
       Start_Button.Set_Name ("start");
       Start_Button.On_Clicked (Start_Clicked'Access);
-      Menu.Pack_Start (Start_Button, False, False, 8);
+      Menu.Pack_Start (Start_Button, False, False, 6);
 
       Gtk.Label.Gtk_New (Status, "");
       Status.Set_Name ("wheel");
@@ -1511,8 +1695,8 @@ package body App is
 
       Gtk.Label.Gtk_New
         (Hint,
-         "Wheel: d-pad and X choose, start.  Keys: arrows, A/Z shift, C camera, R back on track," & ASCII.LF
-         & "L line, B co-driver's voice, F9 record, Esc pause, F11 fullscreen.  Rally: choose Skovvej.  Pit box: yellow lines past the start.");
+         "Wheel: d-pad and X choose, start.  Keys: Backspace rewinds, R back on track, Esc pause, F9 record," & ASCII.LF
+         & "F11 fullscreen; the others under Controls.  Rally: choose Skovvej.  Pit box: yellow lines past the start.");
       Hint.Set_Name ("hint");
       Hint.Set_Halign (Gtk.Widget.Align_Start);
       Menu.Pack_Start (Hint, False, False);
@@ -1587,6 +1771,19 @@ package body App is
       Hint.Set_Name ("hint");
       Hint.Set_Halign (Gtk.Widget.Align_Start);
       Setup_Box.Pack_Start (Hint, False, False);
+      declare
+         Row_Box : Gtk.Box.Gtk_Box;
+         B : Gtk.Button.Gtk_Button;
+      begin
+         Gtk.Box.Gtk_New_Hbox (Row_Box, True, 10);
+         Gtk.Button.Gtk_New (B, "Records");
+         B.On_Clicked (Records_Clicked'Access);
+         Row_Box.Pack_Start (B);
+         Gtk.Button.Gtk_New (B, "Controls");
+         B.On_Clicked (Controls_Clicked'Access);
+         Row_Box.Pack_Start (B);
+         Setup_Box.Pack_Start (Row_Box, False, False, 6);
+      end;
    end Build_Setup;
 
    procedure Build_Pause is
@@ -1657,6 +1854,8 @@ package body App is
       Over.Add_Overlay (Menu);
       Over.Add_Overlay (Setup_Box);
       Over.Add_Overlay (Pause_Box);
+      Records_Panel.Build (Over, Back_To_Menu'Access);
+      Controls_Panel.Build (Over, Back_To_Menu'Access);
       Window.Add (Over);
 
       Load_Choices;
@@ -1729,6 +1928,13 @@ package body App is
          Is_Fullscreen := True;
       end if;
       Pause_Box.Hide;
+      Records_Panel.Hide_At_Start;
+      Controls_Panel.Hide_At_Start;
+      if Env ("ADARACE_PANEL") = "records" then
+         Open_Records;   --  (for pictures)
+      elsif Env ("ADARACE_PANEL") = "controls" then
+         Open_Controls;
+      end if;
       Start_Button.Grab_Focus;
       Id := Area.Add_Tick_Callback (Tick'Access);
       pragma Unreferenced (Id);

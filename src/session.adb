@@ -149,20 +149,44 @@ package body Session is
       and then ((I > 1 and then not (Config.Two_Players and then I = 2))
                 or else Config.Mode = Demo or else Force_AI));
 
-   function Save_Name return String is
-      Home : constant String :=
-        (if Ada.Environment_Variables.Exists ("HOME")
-         then Ada.Environment_Variables.Value ("HOME") else ".");
-      Dir : constant String := Home & "/.local/share/adarace";
-      Ca : constant String := Vehicle.Car_Kind'Image (Config.Kind);
+   function Suffix_Of (Road : Positive; Kind : Vehicle.Car_Kind;
+                       Weather : Weather_Kind; Season : Season_Kind) return String is
+     (Track.Key (Road) & "_" & Vehicle.Car_Kind'Image (Kind)
       --  A lap in the rain is not to be held against one in the sun
-      Wx : constant String :=
-        (if Config.Weather = Clear then "" else "_" & Weather_Kind'Image (Config.Weather));
-      Se : constant String :=
-        (if Config.Season = Winter then "_WINTER" else "");
+      & (if Weather = Clear then "" else "_" & Weather_Kind'Image (Weather))
+      & (if Season = Winter then "_WINTER" else ""));
+
+   function Folder return String is
+     ((if Ada.Environment_Variables.Exists ("HOME")
+       then Ada.Environment_Variables.Value ("HOME") else ".") & "/.local/share/adarace");
+
+   function Save_Name return String is
+     (Folder & "/best_" & Suffix_Of (Track.Loaded, Config.Kind, Config.Weather, Config.Season) & ".lap");
+
+   function Sections_File return String is
+     (Folder & "/sections_" & Suffix_Of (Track.Loaded, Config.Kind, Config.Weather, Config.Season)
+      & ".txt");
+
+   function Record_Time (Road : Positive; Kind : Vehicle.Car_Kind;
+                         Weather : Weather_Kind; Season : Season_Kind) return Float is
+      use Ada.Streams.Stream_IO;
+      F : File_Type;
+      N : constant String := Folder & "/best_" & Suffix_Of (Road, Kind, Weather, Season) & ".lap";
+      T : Float := 0.0;
    begin
-      return Dir & "/best_" & Track.Key (Track.Loaded) & "_" & Ca & Wx & Se & ".lap";
-   end Save_Name;
+      if Ada.Directories.Exists (N) then
+         Open (F, In_File, N);
+         Float'Read (Stream (F), T);
+         Close (F);
+      end if;
+      return (if T > 0.0 and then T < 100_000.0 then T else 0.0);
+   exception
+      when others =>
+         if Is_Open (F) then
+            Close (F);
+         end if;
+         return 0.0;
+   end Record_Time;
 
    --  Records used to be kept by the circuit's number in the folder, which
    --  another road could change: those found take the circuit's name, once
@@ -211,7 +235,7 @@ package body Session is
       F : File_Type;
       N : constant String := Save_Name;
    begin
-      if Config.No_Records then
+      if Config.No_Records or else Config.Practice > 0 then
          return;
       end if;
       Ada.Directories.Create_Path (Ada.Directories.Containing_Directory (N));
@@ -621,7 +645,7 @@ package body Session is
             L.Finish_Time := L.Lap_Time;
             L.Last_Time := L.Lap_Time;
             Race_Over := True;
-            if L.Best_Time = 0.0 or else L.Lap_Time < L.Best_Time then
+            if not L.Invalid and then (L.Best_Time = 0.0 or else L.Lap_Time < L.Best_Time) then
                L.Best_Time := L.Lap_Time;
                New_Best := True;
                Best_Ghost.all := Cur_Ghost.all;
@@ -773,6 +797,199 @@ package body Session is
    end Update_Order;
 
    ---------------------------------------------------------------------------
+   --  Back in time: the whole circuit is noted twice a second
+   ---------------------------------------------------------------------------
+
+   type AI_Array is array (Car_Index) of AI_State;
+   type Time_Array is array (Car_Index) of Float;
+
+   type Moment is record
+      Cars : Car_Array;
+      Laps : Lap_Array;
+      AI   : AI_Array;
+      Stopped_T : Time_Array;
+      Time, Too_Fast_T, Parked, Service_Left : Float;
+      Yellow_S, Yellow_Until, VSC_Until : Float;
+      Lights : Natural;
+      Lights_Out, Flag_Out, Service_Offer, In_Pit_Lane : Boolean;
+      Cur_Frames : Natural;
+      Practice : Practice_State;
+   end record;
+
+   Moment_Every : constant := 500;   --  steps
+   Moments_Kept : constant := 121;   --  a minute
+   Moments : array (0 .. Moments_Kept - 1) of Moment;
+   Moment_Head, Moment_Count : Natural := 0;   --  the next to write; how many held
+
+   procedure Note_Moment is
+      M : Moment renames Moments (Moment_Head);
+   begin
+      M.Cars := Cars;
+      M.Laps := Laps;
+      for I in Car_Index loop
+         M.AI (I) := AI (I);
+         M.Stopped_T (I) := Stopped_T (I);
+      end loop;
+      M.Time := Time;
+      M.Too_Fast_T := Too_Fast_T;
+      M.Parked := Parked;
+      M.Service_Left := Service_Left;
+      M.Service_Offer := Service_Offer;
+      M.In_Pit_Lane := In_Pit_Lane;
+      M.Yellow_S := Yellow_S;
+      M.Yellow_Until := Yellow_Until;
+      M.VSC_Until := VSC_Until;
+      M.Lights := Lights;
+      M.Lights_Out := Lights_Out;
+      M.Flag_Out := Flag_Out;
+      M.Cur_Frames := Cur_Frames;
+      M.Practice := Practice;
+      Moment_Head := (Moment_Head + 1) mod Moments_Kept;
+      Moment_Count := Natural'Min (Moments_Kept, Moment_Count + 1);
+   end Note_Moment;
+
+   function Can_Rewind return Boolean is
+     (Config.Mode in Hotlap | Race | Stage and then not Config.Online
+      and then not Config.Two_Players and then not Config.No_Records
+      and then not Laps (1).Finished and then Lights_Out and then Moment_Count > 0);
+
+   procedure Rewind (Seconds : Float; Done : out Boolean) is
+      Want : constant Float := Time - Seconds;
+   begin
+      Done := False;
+      if not Can_Rewind then
+         return;
+      end if;
+      --  The latest noted at or before then, or the oldest there is; what
+      --  came after it never happened
+      while Moment_Count > 1
+        and then Moments ((Moment_Head - 1 + Moments_Kept) mod Moments_Kept).Time > Want
+      loop
+         Moment_Head := (Moment_Head - 1 + Moments_Kept) mod Moments_Kept;
+         Moment_Count := Moment_Count - 1;
+      end loop;
+      declare
+         M : Moment renames Moments ((Moment_Head - 1 + Moments_Kept) mod Moments_Kept);
+         --  A record set meanwhile was driven, and stands
+         Best_Now : constant Float := Laps (1).Best_Time;
+         Section_Best : constant Float := Practice.Best;
+      begin
+         Cars := M.Cars;
+         Laps := M.Laps;
+         for I in Car_Index loop
+            AI (I) := M.AI (I);
+            Stopped_T (I) := M.Stopped_T (I);
+         end loop;
+         Time := M.Time;
+         Too_Fast_T := M.Too_Fast_T;
+         Parked := M.Parked;
+         Service_Left := M.Service_Left;
+         Service_Offer := M.Service_Offer;
+         In_Pit_Lane := M.In_Pit_Lane;
+         Yellow_S := M.Yellow_S;
+         Yellow_Until := M.Yellow_Until;
+         VSC_Until := M.VSC_Until;
+         Lights := M.Lights;
+         Lights_Out := M.Lights_Out;
+         Flag_Out := M.Flag_Out;
+         Cur_Frames := M.Cur_Frames;
+         Practice := M.Practice;
+         Laps (1).Best_Time := Best_Now;
+         Practice.Best := Section_Best;
+      end;
+      Laps (1).Invalid := True;
+      Practice.Invalid := True;
+      Jumped := True;
+      Done := True;
+   end Rewind;
+
+   ---------------------------------------------------------------------------
+   --  Practising a section
+   ---------------------------------------------------------------------------
+
+   Run_Up : constant := 180.0;         --  metres before it, rolling
+   Section_From, Section_Len : Float := 0.0;
+   Section_Bests : Sections.Bests := (others => 0.0);
+
+   procedure Begin_Section is
+      C : Car renames Cars (1);
+      From : Float := Section_From - Run_Up;
+      Idx : Natural;
+      H_Box : constant Boolean := Config.Assist.Mode in H_Auto_Clutch | H_Clutch;
+   begin
+      if From < 0.0 then
+         From := From + Track.Length;
+      end if;
+      Idx := Natural (From / Track.Spacing) mod Track.Count;
+      declare
+         S : Track.Sample renames Track.Samples (Idx);
+         Fuel : constant Float := C.Fuel;
+         Slowest : Float := Float'Last;
+      begin
+         Vehicle.Place (C, Config.Kind, S.X + S.RX * S.Line_D, S.Z + S.RZ * S.Line_D,
+                        Arctan (S.TX, -S.TZ));
+         C.Fuel := Fuel;
+         for K in 0 .. Natural (60.0 / Track.Spacing) loop
+            Slowest := Float'Min (Slowest, Track.Samples (Track.Next (Idx, K)).Line_V);
+         end loop;
+         --  (an H-shifter's lever says which gear: from standing)
+         if not H_Box then
+            Vehicle.Set_Rolling (C, Player_Spec, Float'Min (45.0, 0.7 * Slowest));
+         end if;
+         Laps (1).Last_S := S.S;
+         Laps (1).S := S.S;
+      end;
+      Laps (1).Lap_Time := 0.0;
+      Practice.Running := False;
+      Practice.Time := 0.0;
+      Practice.Progress := 0.0;
+      Practice.Invalid := False;
+      Moment_Count := 0;
+      Jumped := True;
+   end Begin_Section;
+
+   procedure Update_Practice is
+      P : Practice_State renames Practice;
+      C : Car renames Cars (1);
+      D : Float := Track.Samples (C.Hint).S - Section_From;
+      Off : Boolean := True;
+   begin
+      if D < 0.0 then
+         D := D + Track.Length;
+      end if;
+      if not P.Running then
+         --  Over the section's start, not still before it
+         if D < 100.0 then
+            P.Running := True;
+            P.Time := 0.0;
+            P.Progress := D;
+            P.Invalid := False;
+         end if;
+         return;
+      end if;
+      P.Time := P.Time + Dt;
+      for W in Wheel_Id loop
+         Off := Off and then C.Wheels (W).Surf in Track.Grass | Track.Gravel;
+      end loop;
+      P.Invalid := P.Invalid or else Off;
+      --  Along the road, no short cuts
+      if D >= P.Progress and then D < P.Progress + 60.0 then
+         P.Progress := D;
+      end if;
+      if P.Progress >= Section_Len - Track.Spacing then
+         P.Last := P.Time;
+         P.Last_Invalid := P.Invalid;
+         P.Gain := (if P.Best > 0.0 then P.Time - P.Best else 0.0);
+         if not P.Invalid and then (P.Best = 0.0 or else P.Time < P.Best) then
+            P.Best := P.Time;
+            Section_Bests (P.Section) := P.Time;
+            Sections.Save (Sections_File, Section_Bests);
+         end if;
+         Begin_Section;
+      end if;
+   end Update_Practice;
+
+   ---------------------------------------------------------------------------
 
    procedure Grid_Slot (P : Positive; X, Z, H : out Float) is
       --  Staggered rows behind the line
@@ -812,6 +1029,9 @@ package body Session is
       Parked := 0.0;
       Laps := (others => <>);
       Laps (1).Best_Time := Best_Keep;
+      Moment_Head := 0;
+      Moment_Count := 0;
+      Jumped := False;
       if Cur_Delta /= null then
          Cur_Delta.all := (others => 0.0);
       end if;
@@ -878,6 +1098,9 @@ package body Session is
       else
          Cars (1).Fuel := Fuel_For_Laps (Config.Laps);
       end if;
+      if Practice.Section > 0 then
+         Begin_Section;
+      end if;
    end Restart;
 
    procedure Start (S : Settings) is
@@ -916,7 +1139,22 @@ package body Session is
          Drag_Per_V2 => 0.5 * 1.2 * Spec.Cd_A / Spec.Mass,
          Brake_Acc => Spec.Mu * 9.81 * 0.62 * Condition_Grip (Spec)
            * (if Track.Is_Stage then Spec.Loose_Mu * 0.78 else 1.0));
+      Practice := (others => <>);
+      Config.Practice := (if S.Mode = Hotlap and then not S.No_Records and then not S.Two_Players
+                            and then S.Practice <= Sections.Count
+                          then S.Practice else 0);
       Load_Best;
+      if Config.Practice > 0 then
+         --  The whole lap's record and ghost have nothing to say here
+         Best_Frames := 0;
+         Laps (1).Best_Time := 0.0;
+         Section_From := Sections.From (Config.Practice);
+         Section_Len := Sections.Upto (Config.Practice) - Section_From;
+         Section_Bests := Sections.Load (Sections_File);
+         Practice.Section := Config.Practice;
+         Practice.Of_All := Sections.Count;
+         Practice.Best := Section_Bests (Config.Practice);
+      end if;
       Restart;
    end Start;
 
@@ -939,6 +1177,10 @@ package body Session is
          else C.Hint);
    begin
       if Config.Mode = Stage and then Laps (1).Finished then
+         return;
+      end if;
+      if Practice.Section > 0 then
+         Begin_Section;   --  at it again
          return;
       end if;
       declare
@@ -1183,6 +1425,13 @@ package body Session is
                Vehicle.Collide (Cars (I), Cars (J), Spec, Spec);
             end loop;
          end loop;
+      end if;
+
+      if Practice.Section > 0 then
+         Update_Practice;
+      end if;
+      if Tick mod Moment_Every = 0 and then Config.Mode /= Demo and then not Config.Online then
+         Note_Moment;
       end if;
 
       if Tick mod 50 = 0 then

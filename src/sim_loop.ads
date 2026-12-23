@@ -59,6 +59,8 @@ package Sim_Loop is
       Yellow_Ahead : Boolean := False;
       VSC_Left : Float := 0.0;
       Penalty : Float := 0.0;
+      Hold    : Float := 0.0;   --  seconds until it goes on, after a jump
+      Practice : Session.Practice_State;
       School   : Standard.School.Status;
       Tip      : String (1 .. Standard.School.Tip_Size) := (others => ' ');
       Tip_Len  : Natural := 0;
@@ -89,6 +91,10 @@ package Sim_Loop is
    function Paused return Boolean;
    procedure Restart;
    procedure Reset_Car;
+
+   Rewind_Step : constant := 10.0;   --  seconds
+   procedure Rewind;
+   --  Back in time, if Session.Can_Rewind; then a moment to get ready
 
    procedure Set_FFB (Gain : Float);
 

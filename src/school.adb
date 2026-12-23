@@ -308,6 +308,11 @@ package body School is
       end;
    end Step;
 
+   procedure Rewound is
+   begin
+      Coach_Lap := Session.Laps (1).Lap;
+   end Rewound;
+
    function Result_Line return String is
       function Whole (F : Float) return String is
          W : constant String := Natural'Image (Natural (F));

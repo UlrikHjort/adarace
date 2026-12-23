@@ -178,6 +178,10 @@ package Vehicle is
    procedure Place (C : in out Car; K : Car_Kind; X, Z, Heading : Float);
    --  Standing still and settled on the ground
 
+   procedure Set_Rolling (C : in out Car; S : Spec; V : Float);
+   --  A car just placed, already moving at V: its wheels turning, in a gear
+   --  that suits the speed
+
    procedure Step (C : in out Car; S : Spec; I : Inputs; A : Assists);
    --  One millisecond
 

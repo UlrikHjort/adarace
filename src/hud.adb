@@ -352,6 +352,48 @@ package body Hud is
             Fill (Cr);
          end;
 
+         --  Practising a section: its times in their place -------------------
+         if F.Practice.Section > 0 then
+            declare
+               P : Session.Practice_State renames F.Practice;
+               X : constant Float := 22.0 * S;
+               Y : Float := 22.0 * S;
+            begin
+               Panel (X, Y, 340.0 * S, 136.0 * S);
+               Y := Y + 30.0 * S;
+               Color (0.75, 0.75, 0.78);
+               Text ("SECTION", X + 14.0 * S, Y, 18.0 * S);
+               Color (1.0, 1.0, 1.0);
+               Text (Trim (P.Section'Image) & " /" & P.Of_All'Image, X + 110.0 * S, Y, 18.0 * S);
+               if P.Running and then P.Invalid then
+                  Color (1.0, 0.25, 0.15);
+                  Text ("INVALID", X + 328.0 * S, Y, 16.0 * S, 1.0);
+               end if;
+               Y := Y + 40.0 * S;
+               Color (1.0, 1.0, 1.0);
+               Text (Format_Time (P.Time), X + 14.0 * S, Y, 34.0 * S);
+               Y := Y + 28.0 * S;
+               Color (0.75, 0.75, 0.78);
+               Text ("LAST " & (if P.Last > 0.0 then Format_Time (P.Last) else "-"),
+                     X + 14.0 * S, Y, 16.0 * S);
+               if P.Last > 0.0 and then P.Last_Invalid then
+                  Color (1.0, 0.25, 0.15);
+                  Text ("INVALID", X + 180.0 * S, Y, 16.0 * S);
+               elsif P.Gain /= 0.0 then
+                  if P.Gain < 0.0 then
+                     Color (0.2, 0.95, 0.35);
+                  else
+                     Color (1.0, 0.45, 0.35);
+                  end if;
+                  Text (Signed (P.Gain), X + 180.0 * S, Y, 16.0 * S);
+               end if;
+               Y := Y + 22.0 * S;
+               Color (0.75, 0.55, 1.0);
+               Text ("BEST " & (if P.Best > 0.0 then Format_Time (P.Best) else "-"),
+                     X + 14.0 * S, Y, 16.0 * S);
+            end;
+         else
+
          --  Times, top left --------------------------------------------------
          declare
             X : constant Float := 22.0 * S;
@@ -411,6 +453,7 @@ package body Hud is
             Text ("BEST " & (if L.Best_Time > 0.0 then Format_Time (L.Best_Time) else "-"),
                   X + 14.0 * S, Y, 16.0 * S);
          end;
+         end if;
 
          --  Delta, top centre ------------------------------------------------
          if L.Has_Delta and then not Racing then
@@ -830,6 +873,20 @@ package body Hud is
             Panel (Cx - MW / 2.0, H * 0.32, MW, 44.0 * S, 0.7);
             Color (1.0, 0.85, 0.25);
             Text (Line, Cx, H * 0.32 + 31.0 * S, Sz, 0.5);
+         end;
+      end if;
+
+      --  After a jump: when it goes on
+      if F.Hold > 0.0 then
+         declare
+            BW : constant Float := 300.0 * S;
+         begin
+            Panel (Cx - BW / 2.0, H * 0.40, BW, 74.0 * S, 0.7);
+            Color (1.0, 1.0, 1.0);
+            Text ("GET READY", Cx, H * 0.40 + 38.0 * S, 28.0 * S, 0.5);
+            Color (0.35, 0.95, 0.5);
+            Rect (Cx - BW / 2.0 + 14.0 * S, H * 0.40 + 54.0 * S,
+                  (BW - 28.0 * S) * Float'Min (1.0, F.Hold / 1.5), 6.0 * S);
          end;
       end if;
 

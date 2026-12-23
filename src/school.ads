@@ -52,6 +52,9 @@ package School is
    procedure Step (Hands : Vehicle.Inputs);
    --  After each Session.Step
 
+   procedure Rewound;
+   --  After Session.Rewind: the coach follows to the lap it went back to
+
    function Result_Line return String;
    --  Why it passed or failed
 

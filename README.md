@@ -122,6 +122,18 @@ Hot laps against the ghost of your best lap, which is kept per car and circuit
 in `~/.local/share/adarace`, or races against up to seven AI cars on the same
 physics. A lap with all four wheels off the track does not count.
 
+**Rewind:** made a mess of a corner? Backspace, or up on the d-pad, takes everything ten seconds
+back, rivals, damage and fuel included, with a moment to get ready. Press again for ten more, up
+to a minute. That lap or stage then sets no record. It works in hot laps, single races and
+single stages, but not in a championship, career, rally, lesson or with two players.
+
+**Practise a section:** in *Hot laps of*, choose a part of the circuit instead of whole laps. You
+get a flying start before it, its own time and best, and at its end you are back for another
+go; R starts over at once. The Hexenwald Ring has twelve sections, the others three or four.
+
+**Records**, on the menu's right, shows the best lap at every circuit in every car, in the dry,
+rain, fog, snow and winter, and how far the career has come.
+
 **Career:** a ladder of six short championships, three races of five laps each. Each series
 has its own vehicle and circuits:
 
@@ -178,6 +190,9 @@ The AI rides it too, round every circuit and stage.
 
 ## Controls
 
+These are the defaults. **Controls**, on the menu's right, changes the keys, the buttons for
+everything but driving and the menus, the controller's dead zone and how the steering answers.
+
 | Wheel | Xbox controller | Keyboard | |
 |---|---|---|---|
 | Steering, pedals | Left stick, RT / LT | Arrow keys | drive |
@@ -192,6 +207,7 @@ The AI rides it too, round every circuit and stage.
 | | | L | driving line |
 | | | B | co-driver's voice |
 | D-pad down | D-pad down | M | mark a moment that felt wrong (see [Telemetry](#telemetry-and-tuning)) |
+| D-pad up | D-pad up | Backspace | rewind ten seconds |
 | Square | Click the left stick | R | back on the track (the lap is lost; +15 s on a stage) |
 | + / - or dial | | + / - | force feedback strength |
 | R3 (press again for the front) | Click the right stick | W (hold) | look back |

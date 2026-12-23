@@ -12,6 +12,8 @@ with Interfaces;
 with Interfaces.C;
 with System;
 
+with Controls;
+
 package body Gamepad is
 
    use Interfaces;
@@ -92,10 +94,11 @@ package body Gamepad is
       Mid : constant Float := (Low + High) / 2.0;
       Half : constant Float := Float'Max (1.0, (High - Low) / 2.0);
       V : constant Float := Float'Max (-1.0, Float'Min (1.0, (Raw - Mid) / Half));
-      Dead : constant := 0.10;
+      Dead : constant Float := Float (Controls.Dead_Zone) / 100.0;
+      Fine : constant Float := Float (Controls.Fineness) / 100.0;
       A : constant Float := Float'Max (0.0, (abs V - Dead) / (1.0 - Dead));
       --  Finer near the middle, all of it at the end
-      C : constant Float := 0.45 * A + 0.55 * A * A;
+      C : constant Float := (1.0 - Fine) * A + Fine * A * A;
    begin
       return (if V < 0.0 then -C else C);
    end Shape;

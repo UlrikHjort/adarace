@@ -7,6 +7,7 @@ with Ada.Numerics.Elementary_Functions;
 with Ada.Real_Time;
 with Ada.Text_IO;
 
+with Controls;
 with Gamepad;
 with Net;
 with Telemetry;
@@ -50,6 +51,8 @@ package body Sim_Loop is
       function Is_Paused return Boolean;
       procedure Ask (Restart, Reset : Boolean);
       procedure Take (Restart, Reset : out Boolean);
+      procedure Ask_Rewind;
+      procedure Take_Rewind (Asked : out Boolean);
       procedure Set_Gain (G : Float);
       procedure Take_Gain (G : out Float; Changed : out Boolean);
       procedure Set_Load (L : Float);
@@ -64,7 +67,7 @@ package body Sim_Loop is
       W_On : Boolean := False;
       W_Pos : Float := 0.0;
       Is_Paused_V : Boolean := False;
-      Want_Restart, Want_Reset : Boolean := False;
+      Want_Restart, Want_Reset, Want_Rewind : Boolean := False;
       Gain : Float := 0.7;
       Gain_New : Boolean := False;
       Busy : Float := 0.0;
@@ -147,6 +150,15 @@ package body Sim_Loop is
          Want_Restart := False;
          Want_Reset := False;
       end Take;
+      procedure Ask_Rewind is
+      begin
+         Want_Rewind := True;
+      end Ask_Rewind;
+      procedure Take_Rewind (Asked : out Boolean) is
+      begin
+         Asked := Want_Rewind;
+         Want_Rewind := False;
+      end Take_Rewind;
       procedure Set_Gain (G : Float) is
       begin
          Gain := G;
@@ -258,6 +270,8 @@ package body Sim_Loop is
 
    Key_Steer, Key_Throttle, Key_Brake, Key_Clutch : Float := 0.0;
 
+   function Key_Pace return Float is (Float (Controls.Key_Speed) / 100.0);
+
    Key_Steer_2, Key_Throttle_2, Key_Brake_2 : Float := 0.0;
 
    --  The controller is the second player's when two drive, else the first's
@@ -306,7 +320,7 @@ package body Sim_Loop is
                 * Session.Spec.Mu * 0.9 / Float'Max (25.0, V * V))
                / Session.Spec.Steer_Lock, 0.05, 1.0);
       Target : constant Float := (if L then -Lock_At elsif R then Lock_At else 0.0);
-      Rate : constant Float := (if L or R then 2.2 else 3.6);
+      Rate : constant Float := Key_Pace * (if L or R then 2.2 else 3.6);
    begin
       Key_Steer_2 := Key_Steer_2 + Clamp (Target - Key_Steer_2, -Rate * Cycle, Rate * Cycle);
       Key_Throttle_2 := Clamp (Key_Throttle_2 + (if T then 5.0 else -9.0) * Cycle, 0.0, 1.0);
@@ -339,7 +353,7 @@ package body Sim_Loop is
                / Session.Spec.Steer_Lock, 0.05, 1.0);
       Target : constant Float :=
         (if K.Left then -Lock_At elsif K.Right then Lock_At else 0.0);
-      Rate : constant Float := (if K.Left or K.Right then 2.2 else 3.6);
+      Rate : constant Float := Key_Pace * (if K.Left or K.Right then 2.2 else 3.6);
       Up, Down : Boolean;
    begin
       Key_Steer := Key_Steer + Clamp (Target - Key_Steer, -Rate * Cycle, Rate * Cycle);
@@ -353,7 +367,8 @@ package body Sim_Loop is
          Key_Throttle := 0.0;
          Key_Brake := 0.0;
       end if;
-      I.Steer := (if On then W.Steering else 0.0) + Key_Steer;
+      I.Steer := Clamp ((if On then W.Steering * Float (Controls.Wheel_Gain) / 100.0 else 0.0)
+                        + Key_Steer, -1.0, 1.0);
       I.Throttle := Float'Max ((if On then W.Throttle else 0.0), Key_Throttle);
       I.Brake := Float'Max ((if On then W.Brake else 0.0), Key_Brake);
       I.Clutch := Float'Max ((if On then W.Clutch else 0.0), Key_Clutch);
@@ -413,6 +428,8 @@ package body Sim_Loop is
          Net.Send_Go (Track.Key (Track.Loaded), Session.Config.Laps, Session.Config.Minutes);
       end if;
    end Network_Step;
+
+   Hold : Float := 0.0;   --  after a jump: seconds until time goes on
 
    function Make_Frame (Tm : Long_Float; I : Vehicle.Inputs) return Frame is
       F : Frame;
@@ -478,6 +495,8 @@ package body Sim_Loop is
          F.In_Pit_Lane := Session.In_Pit_Lane;
          F.VSC_Left := Float'Max (0.0, Session.VSC_Until - Session.Time);
          F.Penalty := Session.Laps (1).Penalty;
+         F.Hold := Hold;
+         F.Practice := Session.Practice;
          declare
             Here : constant Float := Track.Samples (C.Hint).S;
             Ahead : constant Float :=
@@ -639,7 +658,7 @@ package body Sim_Loop is
 
             if Stepping then
                declare
-                  Restart_Req, Reset_Req : Boolean;
+                  Restart_Req, Reset_Req, Rewind_Req : Boolean;
                begin
                   Shared.Take (Restart_Req, Reset_Req);
                   if Restart_Req then
@@ -649,8 +668,29 @@ package body Sim_Loop is
                   if Reset_Req then
                      Session.Reset_Player;
                   end if;
+                  Shared.Take_Rewind (Rewind_Req);
+                  if Rewind_Req then
+                     declare
+                        Done : Boolean;
+                     begin
+                        Session.Rewind (Rewind_Step, Done);
+                        if Done then
+                           School.Rewound;
+                        end if;
+                     end;
+                  end if;
+                  if Session.Jumped then
+                     Session.Jumped := False;
+                     Hold := 1.5;
+                  elsif Restart_Req or else Reset_Req then
+                     Hold := 0.0;
+                  end if;
                end;
-               if not Shared.Is_Paused then
+               if not Shared.Is_Paused and then Hold > 0.0 then
+                  --  Just put somewhere else: time to find the wheel and pedals
+                  Hold := Float'Max (0.0, Hold - 0.002);
+                  Shared.Publish (Make_Frame (Now, Gather (0.002)));
+               elsif not Shared.Is_Paused then
                   declare
                      I : Vehicle.Inputs := Gather (0.002);
                   begin
@@ -682,11 +722,11 @@ package body Sim_Loop is
             end if;
 
             if Have_Wheel and then Gamepad.Present and then Count mod 8 = 0 then
-               Pad_Rumble (Stepping and then not Shared.Is_Paused
+               Pad_Rumble (Stepping and then not Shared.Is_Paused and then Hold = 0.0
                            and then Session.Config.Mode /= Session.Demo);
             end if;
             if Have_Wheel and then Wheel.Present and then Count mod 4 = 0 then
-               Force_Feedback (Stepping and then not Shared.Is_Paused
+               Force_Feedback (Stepping and then not Shared.Is_Paused and then Hold = 0.0
                                and then Session.Config.Mode /= Session.Demo);
             end if;
             Spent := Spent + (Clock - T0);
@@ -764,6 +804,11 @@ package body Sim_Loop is
    begin
       Shared.Ask (False, True);
    end Reset_Car;
+
+   procedure Rewind is
+   begin
+      Shared.Ask_Rewind;
+   end Rewind;
 
    procedure Set_FFB (Gain : Float) is
    begin

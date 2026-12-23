@@ -5,7 +5,7 @@
 --  Reads the game controller for a few seconds (make pad)
 project Padprobe is
    for Source_Dirs use ("src", "tests");
-   for Source_Files use ("gamepad.ads", "gamepad.adb", "wheel.ads", "wheel.adb", "padprobe.adb");
+   for Source_Files use ("controls.ads", "controls.adb", "gamepad.ads", "gamepad.adb", "wheel.ads", "wheel.adb", "padprobe.adb");
    for Object_Dir use "obj/pad";
    for Exec_Dir use "bin";
    for Main use ("padprobe.adb");
