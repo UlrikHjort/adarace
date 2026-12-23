@@ -3,5 +3,5 @@
 --  SPDX-License-Identifier: MIT
 
 package Version is
-   Number : constant String := "0.1.0";
+   Number : constant String := "0.2.0";
 end Version;
